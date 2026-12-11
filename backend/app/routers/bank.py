@@ -1,0 +1,183 @@
+"""Bank connection (Enable Banking OAuth/DSP2), callback, status, and sync endpoints."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import RedirectResponse
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.database import get_db
+from app.models import Account, BankSession, OAuthState, SyncLog, utcnow
+from app.schemas import BankStatusOut, ConnectResponse, SyncResponse
+from app.services.enable_banking import EnableBankingClient, EnableBankingError
+from app.services.sync_service import save_session_and_accounts, sync_all_accounts
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["bank"])
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+@router.get("/api/bank/status", response_model=BankStatusOut)
+def get_bank_status(db: Session = Depends(get_db)) -> BankStatusOut:
+    """Return Caisse d'Epargne DSP2 connection health, consent expiry, and last sync info."""
+    client = EnableBankingClient()
+    configured = client.is_configured()
+
+    latest_session = db.query(BankSession).order_by(BankSession.created_at.desc()).first()
+    last_sync = db.query(SyncLog).order_by(SyncLog.started_at.desc()).first()
+
+    if latest_session is None:
+        return BankStatusOut(
+            connected=False,
+            configured=configured,
+            last_sync_at=_as_utc(last_sync.finished_at or last_sync.started_at) if last_sync else None,
+            last_sync_status=last_sync.status if last_sync else None,
+            last_sync_error=last_sync.error_message if last_sync else None,
+            accounts_count=0,
+        )
+
+    valid_until = _as_utc(latest_session.valid_until)
+    now = datetime.now(timezone.utc)
+    delta = valid_until - now if valid_until else timedelta(0)
+    days_remaining = int(delta.total_seconds() // 86400)
+    consent_expired = delta.total_seconds() <= 0
+    consent_expiring_soon = (not consent_expired) and (days_remaining < 10)
+
+    accounts_count = (
+        db.query(Account).filter(Account.session_id == latest_session.session_id).count()
+    )
+
+    return BankStatusOut(
+        connected=True,
+        configured=configured,
+        bank_name=latest_session.bank_name,
+        session_id=latest_session.session_id,
+        valid_until=valid_until,
+        days_remaining=max(days_remaining, 0),
+        consent_expiring_soon=consent_expiring_soon,
+        consent_expired=consent_expired,
+        last_sync_at=_as_utc(last_sync.finished_at or last_sync.started_at) if last_sync else None,
+        last_sync_status=last_sync.status if last_sync else None,
+        last_sync_error=last_sync.error_message if last_sync else None,
+        accounts_count=accounts_count,
+    )
+
+
+@router.get("/api/bank/connect", response_model=ConnectResponse)
+async def connect_bank(db: Session = Depends(get_db)) -> ConnectResponse:
+    """
+    Initiate Caisse d'Epargne read-only DSP2 consent via Enable Banking POST /auth.
+    Generates a CSRF UUID state stored locally and verified on GET /callback.
+    """
+    # Clean up expired OAuth states (> 1 hour)
+    cutoff = utcnow() - timedelta(hours=1)
+    db.query(OAuthState).filter(OAuthState.created_at < cutoff).delete()
+
+    state = str(uuid.uuid4())
+    db.add(OAuthState(state=state, created_at=utcnow()))
+    db.commit()
+
+    client = EnableBankingClient()
+    auth_response = await client.start_auth(state=state)
+    auth_url = auth_response.get("url")
+    if not auth_url:
+        raise HTTPException(
+            status_code=502,
+            detail="Réponse Enable Banking invalide : URL d'authentification absente.",
+        )
+
+    return ConnectResponse(url=str(auth_url), state=state)
+
+
+@router.get("/callback")
+async def bank_callback(
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+    error_description: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """
+    OAuth / DSP2 callback endpoint registered as REDIRECT_URL.
+    Verifies CSRF state, calls POST /sessions, saves session & accounts, runs initial sync,
+    and redirects back to the React dashboard.
+    """
+    frontend_base = settings.frontend_url.rstrip("/")
+
+    if error:
+        msg = error_description or error
+        return RedirectResponse(url=f"{frontend_base}/?{urlencode({'auth_error': msg})}", status_code=302)
+
+    if not code or not state:
+        return RedirectResponse(
+            url=f"{frontend_base}/?{urlencode({'auth_error': 'Paramètres code ou state manquants.'})}",
+            status_code=302,
+        )
+
+    stored_state = db.get(OAuthState, state)
+    if stored_state is None:
+        return RedirectResponse(
+            url=f"{frontend_base}/?{urlencode({'auth_error': 'Jeton state invalide ou expiré. Veuillez réessayer.'})}",
+            status_code=302,
+        )
+
+    # Consume state (one-time use)
+    created_at = _as_utc(stored_state.created_at)
+    db.delete(stored_state)
+    db.commit()
+
+    if created_at and (datetime.now(timezone.utc) - created_at) > timedelta(hours=1):
+        return RedirectResponse(
+            url=f"{frontend_base}/?{urlencode({'auth_error': 'La session d’authentification a expiré. Veuillez réessayer.'})}",
+            status_code=302,
+        )
+
+    client = EnableBankingClient()
+    try:
+        session_payload = await client.create_session(code=code)
+        save_session_and_accounts(db, session_payload)
+    except EnableBankingError as exc:
+        return RedirectResponse(
+            url=f"{frontend_base}/?{urlencode({'auth_error': exc.message})}",
+            status_code=302,
+        )
+
+    # Attempt an immediate initial sync; if bank rate-limits or hiccups, still redirect as connected
+    try:
+        await sync_all_accounts(db, client=client, trigger="callback")
+    except Exception as exc:
+        logger.warning("Initial sync after callback failed (session saved): %s", exc)
+        return RedirectResponse(
+            url=f"{frontend_base}/?{urlencode({'connected': '1', 'sync_warning': str(exc)})}",
+            status_code=302,
+        )
+
+    return RedirectResponse(url=f"{frontend_base}/?connected=1", status_code=302)
+
+
+@router.post("/api/bank/sync", response_model=SyncResponse)
+async def trigger_sync(db: Session = Depends(get_db)) -> SyncResponse:
+    """Manually trigger a read-only synchronization of balances and booked transactions."""
+    sync_log = await sync_all_accounts(db, trigger="manual")
+    return SyncResponse(
+        status=sync_log.status,
+        accounts_synced=sync_log.accounts_synced,
+        transactions_added=sync_log.transactions_added,
+        synced_at=_as_utc(sync_log.finished_at or sync_log.started_at) or utcnow(),
+        message=(
+            f"Synchronisation terminée : {sync_log.accounts_synced} compte(s) mis à jour, "
+            f"{sync_log.transactions_added} nouvelle(s) opération(s)."
+        ),
+    )

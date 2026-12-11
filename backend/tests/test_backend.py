@@ -1,0 +1,312 @@
+"""Automated tests for BankPulse backend: RS256 JWT, BOOK-only deduplication, categorization, and API."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.database import Base, get_db
+from app.main import app
+from app.models import Account, BankSession, Category, Transaction, utcnow
+from app.seed import seed_database
+from app.services.enable_banking import EnableBankingClient
+from app.services.sync_service import (
+    compute_fallback_reference,
+    extract_best_balance,
+    mask_iban,
+    parse_booked_transaction,
+    sync_all_accounts,
+)
+
+
+@pytest.fixture()
+def db_session(tmp_path: Path):
+    db_file = tmp_path / "test_finances.db"
+    engine = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    TestingSession = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    session = TestingSession()
+    seed_database(session)
+    try:
+        yield session
+    finally:
+        session.close()
+        engine.dispose()
+
+
+@pytest.fixture()
+def api_client(db_session):
+    def _override_get_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    with TestClient(app) as client:
+        yield client
+    app.dependency_overrides.clear()
+
+
+def test_rs256_jwt_generation(tmp_path: Path):
+    """Verify RS256 JWT header (alg, kid) and payload (iss, aud, iat, exp)."""
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem_private = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    pem_public = private_key.public_key().public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    key_file = tmp_path / "private.pem"
+    key_file.write_bytes(pem_private)
+
+    client = EnableBankingClient(app_id="test-app-id-123", private_key_path=key_file)
+    now = 1_750_000_000
+    token = client.generate_jwt(now_ts=now)
+
+    header = jwt.get_unverified_header(token)
+    assert header["alg"] == "RS256"
+    assert header["kid"] == "test-app-id-123"
+
+    decoded = jwt.decode(
+        token,
+        pem_public,
+        algorithms=["RS256"],
+        audience="api.enablebanking.com",
+        issuer="enablebanking.com",
+        options={"verify_exp": False},
+    )
+    assert decoded["iat"] == now
+    assert decoded["exp"] == now + 3600
+
+
+def test_parse_booked_transaction_ignores_pending_and_computes_sha256():
+    """PDNG transactions must be ignored; BOOK without entry_reference gets deterministic SHA-256."""
+    pending = {
+        "status": "PDNG",
+        "booking_date": "2026-12-01",
+        "transaction_amount": {"amount": "42.50", "currency": "EUR"},
+        "credit_debit_indicator": "DBIT",
+        "remittance_information": ["CARREFOUR MARKET"],
+    }
+    assert parse_booked_transaction("acc-1", pending) is None
+
+    booked_no_ref = {
+        "status": "BOOK",
+        "booking_date": "2026-12-01",
+        "transaction_amount": {"amount": "42.50", "currency": "EUR"},
+        "credit_debit_indicator": "DBIT",
+        "creditor": {"name": "CARREFOUR MARKET"},
+        "remittance_information": ["CB 1234 CARREFOUR MARKET PARIS"],
+    }
+    parsed = parse_booked_transaction("acc-1", booked_no_ref)
+    assert parsed is not None
+    assert parsed["amount"] == -42.50
+    expected_ref = compute_fallback_reference("acc-1", "2026-12-01", -42.50, "CB 1234 CARREFOUR MARKET PARIS")
+    assert parsed["entry_reference"] == expected_ref
+
+
+def test_mask_iban_and_balance_selection():
+    assert mask_iban("FR7617515900000412345678901") == "FR76 •••• •••• •••• 8901"
+    bal = extract_best_balance(
+        {
+            "balances": [
+                {"balance_type": "PRCD", "balance_amount": {"amount": "100.00", "currency": "EUR"}},
+                {"balance_type": "ITBD", "balance_amount": {"amount": "2450.75", "currency": "EUR"}},
+            ]
+        }
+    )
+    assert bal == (2450.75, "EUR")
+
+
+def test_sync_pagination_deduplication_and_manual_lock(db_session):
+    """Sync handles continuation_key pagination, skips PDNG, deduplicates, and preserves manual locks."""
+    session = BankSession(
+        session_id="sess-1",
+        bank_name="Caisse d'Epargne",
+        valid_until=datetime.now(timezone.utc) + timedelta(days=45),
+        created_at=utcnow(),
+    )
+    account = Account(
+        uid="acc-1",
+        session_id="sess-1",
+        name="Compte Courant",
+        iban_masked="FR76 •••• •••• •••• 1234",
+        currency="EUR",
+        balance=0.0,
+        updated_at=utcnow(),
+    )
+    db_session.add_all([session, account])
+    db_session.commit()
+
+    class FakeEnableBankingClient:
+        async def get_account_details(self, account_uid: str):
+            return {"name": "Compte Courant"}
+
+        async def get_account_balances(self, account_uid: str):
+            return {
+                "balances": [
+                    {"balance_type": "ITBD", "balance_amount": {"amount": "3200.50", "currency": "EUR"}}
+                ]
+            }
+
+        async def get_account_transactions(self, account_uid: str, *, date_from=None, continuation_key=None):
+            if continuation_key is None:
+                return {
+                    "transactions": [
+                        {
+                            "status": "BOOK",
+                            "entry_reference": "REF-001",
+                            "booking_date": "2026-12-05",
+                            "transaction_amount": {"amount": "64.20", "currency": "EUR"},
+                            "credit_debit_indicator": "DBIT",
+                            "creditor": {"name": "CARREFOUR CITY"},
+                            "remittance_information": ["CARTE 05/12 CARREFOUR CITY"],
+                        },
+                        {
+                            "status": "PDNG",
+                            "entry_reference": "REF-PENDING",
+                            "booking_date": "2026-12-06",
+                            "transaction_amount": {"amount": "19.99", "currency": "EUR"},
+                            "credit_debit_indicator": "DBIT",
+                            "creditor": {"name": "NETFLIX"},
+                        },
+                    ],
+                    "continuation_key": "page-2",
+                }
+            return {
+                "transactions": [
+                    {
+                        "status": "BOOK",
+                        "entry_reference": "REF-002",
+                        "booking_date": "2026-12-01",
+                        "transaction_amount": {"amount": "2800.00", "currency": "EUR"},
+                        "credit_debit_indicator": "CRDT",
+                        "debtor": {"name": "ACME SAS"},
+                        "remittance_information": ["VIR SEPA SALAIRE DECEMBRE"],
+                    }
+                ],
+                "continuation_key": None,
+            }
+
+    log1 = asyncio.run(sync_all_accounts(db_session, client=FakeEnableBankingClient(), trigger="manual"))
+    assert log1.status == "success"
+    assert log1.transactions_added == 2
+    assert db_session.get(Account, "acc-1").balance == 3200.50
+
+    # Verify auto-categorization
+    tx1 = db_session.query(Transaction).filter_by(entry_reference="REF-001").one()
+    tx2 = db_session.query(Transaction).filter_by(entry_reference="REF-002").one()
+    assert tx1.category.name == "Alimentation & Courses"
+    assert tx2.category.name == "Revenus & Virements"
+
+    # Manually override tx1 category and re-sync: must NOT be overwritten or duplicated
+    sante = db_session.query(Category).filter_by(name="Santé").one()
+    tx1.category_id = sante.id
+    tx1.is_manual_category = True
+    db_session.commit()
+
+    log2 = asyncio.run(sync_all_accounts(db_session, client=FakeEnableBankingClient(), trigger="manual"))
+    assert log2.transactions_added == 0
+    db_session.refresh(tx1)
+    assert tx1.category_id == sante.id
+    assert tx1.is_manual_category is True
+
+
+def test_api_dashboard_and_apply_to_similar(api_client, db_session):
+    """Test KPI summary, category update, and apply_to_similar rule creation."""
+    session = BankSession(
+        session_id="sess-api",
+        bank_name="Caisse d'Epargne",
+        valid_until=datetime.now(timezone.utc) + timedelta(days=5),  # < 10 days -> expiring soon
+        created_at=utcnow(),
+    )
+    account = Account(
+        uid="acc-api",
+        session_id="sess-api",
+        name="Compte Courant",
+        iban_masked="FR76 •••• •••• •••• 9999",
+        currency="EUR",
+        balance=4100.00,
+        updated_at=utcnow(),
+    )
+    uncat = db_session.query(Category).filter_by(name="Non catégorisé").one()
+    loisirs = db_session.query(Category).filter_by(name="Restaurants & Loisirs").one()
+
+    db_session.add_all([session, account])
+    db_session.flush()
+
+    t1 = Transaction(
+        account_uid="acc-api",
+        entry_reference="API-1",
+        booking_date="2026-12-03",
+        amount=-18.50,
+        currency="EUR",
+        creditor_name="BISTROT DU COIN",
+        remittance_information="CARTE 03/12 BISTROT DU COIN",
+        category_id=uncat.id,
+        is_manual_category=False,
+    )
+    t2 = Transaction(
+        account_uid="acc-api",
+        entry_reference="API-2",
+        booking_date="2026-12-08",
+        amount=-24.00,
+        currency="EUR",
+        creditor_name="BISTROT DU COIN",
+        remittance_information="CARTE 08/12 BISTROT DU COIN",
+        category_id=uncat.id,
+        is_manual_category=False,
+    )
+    t3 = Transaction(
+        account_uid="acc-api",
+        entry_reference="API-3",
+        booking_date="2026-12-01",
+        amount=3000.00,
+        currency="EUR",
+        creditor_name="EMPLOYEUR",
+        remittance_information="SALAIRE DECEMBRE",
+        category_id=uncat.id,
+        is_manual_category=False,
+    )
+    db_session.add_all([t1, t2, t3])
+    db_session.commit()
+
+    # Check status flags consent_expiring_soon
+    status_resp = api_client.get("/api/bank/status")
+    assert status_resp.status_code == 200
+    status_data = status_resp.json()
+    assert status_data["connected"] is True
+    assert status_data["consent_expiring_soon"] is True
+
+    # Apply category to t1 + similar
+    patch_resp = api_client.patch(
+        f"/api/transactions/{t1.id}/category",
+        json={"category_id": loisirs.id, "apply_to_similar": True},
+    )
+    assert patch_resp.status_code == 200
+    patch_data = patch_resp.json()
+    assert patch_data["transaction"]["is_manual_category"] is True
+    assert patch_data["updated_similar_count"] == 1
+    assert patch_data["created_rule"] is not None
+
+    # Check dashboard summary KPIs
+    dash_resp = api_client.get("/api/dashboard/summary?month=2026-12")
+    assert dash_resp.status_code == 200
+    dash = dash_resp.json()
+    assert dash["total_balance"] == 4100.00
+    assert dash["monthly_income"] == 3000.00
+    assert dash["monthly_expenses"] == 42.50
+    assert dash["monthly_net"] == 2957.50
+    assert len(dash["monthly_cashflow"]) == 6
+    assert dash["category_breakdown"][0]["name"] == "Restaurants & Loisirs"
+    assert dash["category_breakdown"][0]["amount"] == 42.50
