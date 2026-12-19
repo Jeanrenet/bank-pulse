@@ -310,3 +310,86 @@ def test_api_dashboard_and_apply_to_similar(api_client, db_session):
     assert len(dash["monthly_cashflow"]) == 6
     assert dash["category_breakdown"][0]["name"] == "Restaurants & Loisirs"
     assert dash["category_breakdown"][0]["amount"] == 42.50
+
+
+def test_multi_session_and_partial_account_isolation(db_session):
+    """All accounts across multiple active sessions sync; a failing /transactions on a Livret does not block others."""
+    from app.services.enable_banking import EnableBankingError
+    from app.services.sync_service import save_session_and_accounts
+
+    save_session_and_accounts(
+        db_session,
+        {
+            "session_id": "sess-ce-1",
+            "aspsp": {"name": "Caisse d'Epargne"},
+            "access": {"valid_until": (datetime.now(timezone.utc) + timedelta(days=80)).isoformat()},
+            "accounts": [
+                {
+                    "uid": "acc-courant",
+                    "name": "Compte Courant",
+                    "account_id": {"iban": "FR7617515900000412345678901"},
+                    "currency": "EUR",
+                },
+                {
+                    "uid": "acc-livret",
+                    "cash_account_type": "SVGS",
+                    "account_id": {"other": {"identification": "00012345678"}},
+                    "currency": "EUR",
+                },
+            ],
+        },
+    )
+    save_session_and_accounts(
+        db_session,
+        {
+            "session_id": "sess-ce-2",
+            "aspsp": {"name": "Caisse d'Epargne"},
+            "access": {"valid_until": (datetime.now(timezone.utc) + timedelta(days=75)).isoformat()},
+            "accounts": [
+                {
+                    "uid": "acc-joint",
+                    "product": "Compte Joint",
+                    "account_id": {"iban": "FR7617515900000498765432109"},
+                    "currency": "EUR",
+                },
+            ],
+        },
+    )
+
+    class PartialFakeClient:
+        async def get_account_details(self, account_uid: str):
+            return {"name": "Livret A"} if account_uid == "acc-livret" else {}
+
+        async def get_account_balances(self, account_uid: str):
+            balances = {"acc-courant": "1500.00", "acc-livret": "10000.00", "acc-joint": "2200.50"}
+            return {
+                "balances": [
+                    {"balance_type": "ITBD", "balance_amount": {"amount": balances[account_uid], "currency": "EUR"}}
+                ]
+            }
+
+        async def get_account_transactions(self, account_uid: str, *, date_from=None, continuation_key=None):
+            if account_uid == "acc-livret":
+                raise EnableBankingError("Transactions non supportées sur ce livret", status_code=400)
+            return {
+                "transactions": [
+                    {
+                        "status": "BOOK",
+                        "entry_reference": f"REF-{account_uid}",
+                        "booking_date": "2026-12-10",
+                        "transaction_amount": {"amount": "50.00", "currency": "EUR"},
+                        "credit_debit_indicator": "DBIT",
+                        "creditor": {"name": "CARREFOUR"},
+                    }
+                ]
+            }
+
+    log = asyncio.run(sync_all_accounts(db_session, client=PartialFakeClient(), trigger="manual"))
+    assert log.status == "success"
+    assert log.accounts_synced == 3
+    assert log.transactions_added == 2
+    assert db_session.get(Account, "acc-courant").balance == 1500.00
+    assert db_session.get(Account, "acc-livret").balance == 10000.00
+    assert db_session.get(Account, "acc-livret").iban_masked == "0001 •••• •••• •••• 5678"
+    assert db_session.get(Account, "acc-joint").balance == 2200.50
+

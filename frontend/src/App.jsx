@@ -1,13 +1,17 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api/client';
 import { getCurrentMonthKey, shiftMonth } from './utils/format';
 import Header from './components/Header';
 import KpiCards from './components/KpiCards';
+import AccountsBar from './components/AccountsBar';
 import CategoryDonutChart from './components/CategoryDonutChart';
 import CashflowBarChart from './components/CashflowBarChart';
 import TransactionsTable from './components/TransactionsTable';
 import ConnectPrompt from './components/ConnectPrompt';
 import Toast from './components/Toast';
+
+const AUTO_CONNECT_SESSION_KEY = 'bankpulse_autoconnect_tried';
+const AUTO_SYNC_SESSION_KEY = 'bankpulse_autosync_done';
 
 export default function App() {
   const [month, setMonth] = useState(getCurrentMonthKey);
@@ -26,6 +30,8 @@ export default function App() {
   const [connecting, setConnecting] = useState(false);
   const [updatingTxId, setUpdatingTxId] = useState(null);
   const [toast, setToast] = useState(null);
+
+  const hadAuthErrorRef = useRef(false);
 
   const showToast = useCallback((type, message) => {
     setToast({ type, message });
@@ -46,14 +52,17 @@ export default function App() {
     const syncWarning = params.get('sync_warning');
 
     if (authError) {
+      hadAuthErrorRef.current = true;
       showToast('error', `Connexion bancaire échouée : ${authError}`);
     } else if (connected === '1' && syncWarning) {
+      sessionStorage.removeItem(AUTO_CONNECT_SESSION_KEY);
       showToast(
         'warning',
         `Compte connecté, mais la première synchronisation a échoué : ${syncWarning}`
       );
     } else if (connected === '1') {
-      showToast('success', "Connexion Caisse d'Épargne établie et comptes synchronisés.");
+      sessionStorage.removeItem(AUTO_CONNECT_SESSION_KEY);
+      showToast('success', "Connexion Caisse d'Épargne établie et tous vos comptes ont été synchronisés.");
     }
 
     if (connected || authError || syncWarning) {
@@ -121,7 +130,7 @@ export default function App() {
     return () => clearTimeout(debounce);
   }, [fetchTransactions, search]);
 
-  const handleConnect = async () => {
+  const handleConnect = useCallback(async () => {
     setConnecting(true);
     try {
       const { url } = await api.connectBank();
@@ -130,9 +139,9 @@ export default function App() {
       showToast('error', err.message);
       setConnecting(false);
     }
-  };
+  }, [showToast]);
 
-  const handleSync = async () => {
+  const handleSync = useCallback(async () => {
     setSyncing(true);
     try {
       const result = await api.syncBank();
@@ -144,7 +153,42 @@ export default function App() {
     } finally {
       setSyncing(false);
     }
-  };
+  }, [fetchStaticData, fetchSummary, fetchTransactions, showToast]);
+
+  // Automatic connection when Enable Banking is configured but no session exists yet
+  useEffect(() => {
+    if (!bankStatus || hadAuthErrorRef.current) return undefined;
+
+    if (
+      bankStatus.configured &&
+      !bankStatus.connected &&
+      !sessionStorage.getItem(AUTO_CONNECT_SESSION_KEY)
+    ) {
+      sessionStorage.setItem(AUTO_CONNECT_SESSION_KEY, '1');
+      showToast('info', "Clé Enable Banking détectée — connexion automatique à Caisse d'Épargne…");
+      const timer = setTimeout(() => {
+        handleConnect();
+      }, 900);
+      return () => clearTimeout(timer);
+    }
+
+    // Automatic sync on open if already connected and never synced or stale (> 2h)
+    if (
+      bankStatus.connected &&
+      !bankStatus.consent_expired &&
+      !syncing &&
+      !sessionStorage.getItem(AUTO_SYNC_SESSION_KEY)
+    ) {
+      const lastSyncMs = bankStatus.last_sync_at ? new Date(bankStatus.last_sync_at).getTime() : 0;
+      const twoHoursMs = 2 * 60 * 60 * 1000;
+      if (!lastSyncMs || Date.now() - lastSyncMs > twoHoursMs) {
+        sessionStorage.setItem(AUTO_SYNC_SESSION_KEY, '1');
+        handleSync();
+      }
+    }
+
+    return undefined;
+  }, [bankStatus, handleConnect, handleSync, showToast, syncing]);
 
   const handleUpdateCategory = async (txId, { categoryId, applyToSimilar, pattern }) => {
     setUpdatingTxId(txId);
@@ -212,6 +256,17 @@ export default function App() {
           summary={summary}
           selectedAccountUid={selectedAccountUid}
           loading={loadingSummary}
+        />
+
+        <AccountsBar
+          accounts={accounts}
+          selectedAccountUid={selectedAccountUid}
+          onSelectAccount={(uid) => {
+            setSelectedAccountUid(uid);
+            setSelectedCategoryId(null);
+          }}
+          onAddAccount={handleConnect}
+          connecting={connecting}
         />
 
         <section

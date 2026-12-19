@@ -23,15 +23,59 @@ logger = logging.getLogger(__name__)
 # Preferred Enable Banking balance types in order of relevance for personal liquid wealth
 BALANCE_TYPE_PRIORITY = ("ITBD", "CLBD", "XPCD", "ITAV", "CLAV", "PRCD")
 
+CASH_ACCOUNT_TYPE_LABELS = {
+    "CACC": "Compte Courant",
+    "SVGS": "Livret / Épargne",
+    "CARD": "Carte Bancaire",
+    "LOAN": "Prêt",
+    "OTHR": "Autre Compte",
+}
+
 
 def mask_iban(iban: str | None) -> str:
-    """Mask an IBAN keeping country/check prefix and last 4 digits."""
+    """Mask an IBAN or account number keeping prefix and last 4 characters."""
     if not iban:
         return ""
-    cleaned = iban.replace(" ", "").upper()
-    if len(cleaned) <= 8:
+    cleaned = str(iban).replace(" ", "").upper()
+    if len(cleaned) <= 4:
         return cleaned
+    if len(cleaned) <= 8:
+        return f"•••• {cleaned[-4:]}"
     return f"{cleaned[:4]} •••• •••• •••• {cleaned[-4:]}"
+
+
+def extract_account_identifier(acc_data: dict[str, Any]) -> str:
+    """Extract IBAN or fallback identifier (for Livret A / LDDS / PEL without IBAN)."""
+    account_id_obj = acc_data.get("account_id") or {}
+    if isinstance(account_id_obj, dict):
+        if account_id_obj.get("iban"):
+            return str(account_id_obj["iban"])
+        other = account_id_obj.get("other") or {}
+        if isinstance(other, dict) and other.get("identification"):
+            return str(other["identification"])
+        if account_id_obj.get("bban"):
+            return str(account_id_obj["bban"])
+
+    all_ids = acc_data.get("all_account_ids") or []
+    for entry in all_ids:
+        if isinstance(entry, dict) and entry.get("identification"):
+            return str(entry["identification"])
+
+    return ""
+
+
+def extract_account_name(acc_data: dict[str, Any], bank_name: str = "Caisse d'Épargne") -> str:
+    """Build a clear French display name for any account type (Compte courant, Livret A, etc.)."""
+    for field in ("name", "product", "details"):
+        val = str(acc_data.get(field) or "").strip()
+        if val:
+            return val[:255]
+
+    acc_type = str(acc_data.get("cash_account_type") or "").upper()
+    if acc_type in CASH_ACCOUNT_TYPE_LABELS:
+        return CASH_ACCOUNT_TYPE_LABELS[acc_type]
+
+    return f"Compte {bank_name}"[:255]
 
 
 def compute_fallback_reference(
@@ -145,7 +189,7 @@ def parse_booked_transaction(account_uid: str, raw_tx: dict[str, Any]) -> dict[s
 
 
 def save_session_and_accounts(db: Session, session_payload: dict[str, Any]) -> BankSession:
-    """Persist Enable Banking session and authorized accounts from POST /sessions."""
+    """Persist Enable Banking session and ALL authorized accounts from POST /sessions."""
     session_id = str(session_payload.get("session_id") or "")
     if not session_id:
         raise EnableBankingError("Réponse Enable Banking invalide : session_id manquant.", status_code=502)
@@ -176,19 +220,14 @@ def save_session_and_accounts(db: Session, session_payload: dict[str, Any]) -> B
     db.flush()
 
     raw_accounts = session_payload.get("accounts") or []
+    saved_count = 0
     for acc_data in raw_accounts:
         uid = str(acc_data.get("uid") or acc_data.get("account_uid") or "")
         if not uid:
             continue
 
-        account_id_obj = acc_data.get("account_id") or {}
-        iban = account_id_obj.get("iban") or ""
-        name = (
-            acc_data.get("name")
-            or acc_data.get("product")
-            or acc_data.get("details")
-            or "Compte Caisse d'Épargne"
-        )
+        identifier = extract_account_identifier(acc_data)
+        name = extract_account_name(acc_data, bank_name=bank_name)
         currency = str(acc_data.get("currency") or "EUR")
 
         account = db.get(Account, uid)
@@ -196,8 +235,8 @@ def save_session_and_accounts(db: Session, session_payload: dict[str, Any]) -> B
             account = Account(
                 uid=uid,
                 session_id=session_id,
-                name=str(name)[:255],
-                iban_masked=mask_iban(iban),
+                name=name,
+                iban_masked=mask_iban(identifier),
                 currency=currency,
                 balance=0.0,
                 updated_at=utcnow(),
@@ -205,15 +244,22 @@ def save_session_and_accounts(db: Session, session_payload: dict[str, Any]) -> B
             db.add(account)
         else:
             account.session_id = session_id
-            account.name = str(name)[:255]
-            if iban:
-                account.iban_masked = mask_iban(iban)
+            account.name = name
+            if identifier:
+                account.iban_masked = mask_iban(identifier)
             account.currency = currency
             account.updated_at = utcnow()
+        saved_count += 1
 
+    logger.info("Saved Enable Banking session %s (%s) with %d account(s).", session_id, bank_name, saved_count)
     db.commit()
     db.refresh(bank_session)
     return bank_session
+
+
+def _is_generic_account_name(name: str) -> bool:
+    lowered = (name or "").strip().lower()
+    return not lowered or lowered.startswith("compte ") or lowered in {"autre compte", "account"}
 
 
 async def sync_all_accounts(
@@ -223,33 +269,47 @@ async def sync_all_accounts(
     trigger: str = "manual",
 ) -> SyncLog:
     """
-    Synchronize balances and booked transactions for all accounts of the latest active session.
-    Handles full continuation_key pagination, BOOK-only filtering, and strict deduplication.
+    Synchronize balances and booked transactions for ALL accounts across ALL active sessions.
+    Per-account error isolation ensures that if one savings account (e.g. Livret A / PEL)
+    does not expose /transactions, its balance and all other accounts still sync completely.
     """
     eb_client = client or EnableBankingClient()
 
-    latest_session = db.query(BankSession).order_by(BankSession.created_at.desc()).first()
-    if latest_session is None:
+    all_sessions = db.query(BankSession).order_by(BankSession.created_at.desc()).all()
+    if not all_sessions:
         raise EnableBankingError(
             "Aucun compte bancaire connecté. Cliquez sur « Connecter Caisse d'Épargne » pour démarrer.",
             status_code=400,
             code="NO_SESSION",
         )
 
-    valid_until = latest_session.valid_until
-    if valid_until.tzinfo is None:
-        valid_until = valid_until.replace(tzinfo=timezone.utc)
-    if valid_until <= datetime.now(timezone.utc):
+    now = datetime.now(timezone.utc)
+    active_sessions: list[BankSession] = []
+    for sess in all_sessions:
+        vu = sess.valid_until
+        if vu.tzinfo is None:
+            vu = vu.replace(tzinfo=timezone.utc)
+        if vu > now:
+            active_sessions.append(sess)
+
+    if not active_sessions:
         raise EnableBankingSessionExpiredError(
             "Votre consentement DSP2 de 90 jours a expiré. Cliquez sur « Renouveler » pour reconnecter votre banque."
         )
+
+    active_session_ids = [s.session_id for s in active_sessions]
+    accounts = (
+        db.query(Account)
+        .filter(Account.session_id.in_(active_session_ids))
+        .order_by(Account.name.asc())
+        .all()
+    )
 
     sync_log = SyncLog(started_at=utcnow(), status="running", trigger=trigger)
     db.add(sync_log)
     db.commit()
     db.refresh(sync_log)
 
-    accounts = db.query(Account).filter(Account.session_id == latest_session.session_id).all()
     rules = (
         db.query(CategorizationRule)
         .order_by(CategorizationRule.priority.desc(), CategorizationRule.id.desc())
@@ -258,28 +318,44 @@ async def sync_all_accounts(
 
     total_added = 0
     accounts_synced = 0
+    account_warnings: list[str] = []
+    fatal_error: Exception | None = None
 
-    try:
-        for account in accounts:
-            # 1. Optionally enrich account details if name is generic
-            if not account.name or account.name == "Compte Caisse d'Épargne":
-                try:
-                    details = await eb_client.get_account_details(account.uid)
-                    enriched_name = details.get("name") or details.get("product") or details.get("details")
-                    if enriched_name:
-                        account.name = str(enriched_name)[:255]
-                except EnableBankingError:
-                    # Non-fatal: some ASPSPs return limited /details
-                    pass
+    for account in accounts:
+        account_had_success = False
 
-            # 2. Fetch balances
+        # 1. Enrich account name/metadata via /details when generic
+        if _is_generic_account_name(account.name):
+            try:
+                details = await eb_client.get_account_details(account.uid)
+                enriched = extract_account_name(details)
+                if enriched and not _is_generic_account_name(enriched):
+                    account.name = enriched
+                if not account.iban_masked:
+                    ident = extract_account_identifier(details)
+                    if ident:
+                        account.iban_masked = mask_iban(ident)
+            except EnableBankingError as exc:
+                logger.debug("Non-fatal /details error for account %s: %s", account.uid, exc.message)
+
+        # 2. Fetch balances (isolated per account)
+        try:
             balances_payload = await eb_client.get_account_balances(account.uid)
             best_bal = extract_best_balance(balances_payload)
             if best_bal is not None:
                 account.balance, account.currency = best_bal
             account.updated_at = utcnow()
+            account_had_success = True
+        except EnableBankingSessionExpiredError as exc:
+            fatal_error = exc
+            account_warnings.append(f"{account.name} (solde) : {exc.message}")
+            continue
+        except EnableBankingError as exc:
+            logger.warning("Balance sync failed for account %s (%s): %s", account.name, account.uid, exc.message)
+            account_warnings.append(f"{account.name} (solde) : {exc.message}")
 
-            # 3. Compute date_from (7-day overlap from latest booked transaction, or 90 days on first sync)
+        # 3. Fetch transactions with full continuation_key pagination (isolated per account)
+        try:
             latest_date = (
                 db.query(func.max(Transaction.booking_date))
                 .filter(Transaction.account_uid == account.uid)
@@ -294,7 +370,6 @@ async def sync_all_accounts(
             else:
                 date_from = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d")
 
-            # 4. Paginate /transactions using continuation_key
             continuation_key: str | None = None
             seen_keys: set[str] = set()
             max_pages = 100
@@ -312,7 +387,6 @@ async def sync_all_accounts(
                     if parsed is None:
                         continue  # Ignore PDNG or invalid records
 
-                    # Strict deduplication by entry_reference (or SHA-256 fallback)
                     existing = (
                         db.query(Transaction.id)
                         .filter(Transaction.entry_reference == parsed["entry_reference"])
@@ -348,25 +422,41 @@ async def sync_all_accounts(
                 seen_keys.add(next_key)
                 continuation_key = str(next_key)
 
+            account_had_success = True
+        except EnableBankingError as exc:
+            # Some savings accounts (Livret A, PEL, etc.) expose balances but not transactions
+            logger.warning("Transactions sync failed for account %s (%s): %s", account.name, account.uid, exc.message)
+            account_warnings.append(f"{account.name} (opérations) : {exc.message}")
+
+        if account_had_success:
             accounts_synced += 1
             db.commit()
+        else:
+            db.rollback()
 
-        sync_log.status = "success"
-        sync_log.finished_at = utcnow()
-        sync_log.accounts_synced = accounts_synced
-        sync_log.transactions_added = total_added
-        db.commit()
-        db.refresh(sync_log)
-        return sync_log
-
-    except Exception as exc:
-        db.rollback()
+    # If every single account failed, surface the error
+    if accounts and accounts_synced == 0:
+        err = fatal_error or EnableBankingError(
+            " ; ".join(account_warnings) or "Impossible de synchroniser les comptes.",
+            status_code=502,
+        )
         sync_log = db.get(SyncLog, sync_log.id)
         if sync_log:
             sync_log.status = "error"
             sync_log.finished_at = utcnow()
-            sync_log.accounts_synced = accounts_synced
-            sync_log.transactions_added = total_added
-            sync_log.error_message = str(exc)
+            sync_log.error_message = str(err)
             db.commit()
-        raise
+        raise err
+
+    sync_log = db.get(SyncLog, sync_log.id)
+    if sync_log:
+        sync_log.status = "success"
+        sync_log.finished_at = utcnow()
+        sync_log.accounts_synced = accounts_synced
+        sync_log.transactions_added = total_added
+        if account_warnings:
+            sync_log.error_message = " | ".join(account_warnings)
+        db.commit()
+        db.refresh(sync_log)
+
+    return sync_log

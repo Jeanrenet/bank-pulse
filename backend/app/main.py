@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -13,9 +15,10 @@ from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.database import SessionLocal, init_db
+from app.models import BankSession, SyncLog
 from app.routers import bank, categories, dashboard, transactions
 from app.seed import seed_database
-from app.services.enable_banking import EnableBankingError
+from app.services.enable_banking import EnableBankingClient, EnableBankingError
 from app.services.sync_service import sync_all_accounts
 
 logging.basicConfig(
@@ -27,21 +30,56 @@ logger = logging.getLogger(__name__)
 scheduler = AsyncIOScheduler(timezone=settings.timezone)
 
 
-async def _scheduled_bank_sync() -> None:
+async def _scheduled_bank_sync(trigger: str = "scheduled") -> None:
     """Background sync job executed at most twice a day to respect DSP2 rate limits."""
     db = SessionLocal()
     try:
-        logger.info("Starting scheduled DSP2 bank synchronization...")
-        log = await sync_all_accounts(db, trigger="scheduled")
+        logger.info("Starting %s DSP2 bank synchronization...", trigger)
+        log = await sync_all_accounts(db, trigger=trigger)
         logger.info(
-            "Scheduled sync completed: %d accounts, %d new transactions.",
+            "%s sync completed: %d accounts, %d new transactions.",
+            trigger.capitalize(),
             log.accounts_synced,
             log.transactions_added,
         )
     except EnableBankingError as exc:
-        logger.warning("Scheduled sync skipped/failed (%s): %s", exc.code, exc.message)
+        logger.warning("%s sync skipped/failed (%s): %s", trigger.capitalize(), exc.code, exc.message)
     except Exception as exc:
-        logger.exception("Unexpected error during scheduled sync: %s", exc)
+        logger.exception("Unexpected error during %s sync: %s", trigger, exc)
+    finally:
+        db.close()
+
+
+def _should_auto_sync_on_startup() -> bool:
+    """Return True if Enable Banking is configured, an active session exists, and last sync is >30m old."""
+    if not EnableBankingClient().is_configured():
+        return False
+    db = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        sessions = db.query(BankSession).all()
+        has_active = any(
+            (s.valid_until if s.valid_until.tzinfo else s.valid_until.replace(tzinfo=timezone.utc)) > now
+            for s in sessions
+        )
+        if not has_active:
+            return False
+
+        last_ok = (
+            db.query(SyncLog)
+            .filter(SyncLog.status == "success")
+            .order_by(SyncLog.finished_at.desc())
+            .first()
+        )
+        if last_ok and last_ok.finished_at:
+            finished = (
+                last_ok.finished_at
+                if last_ok.finished_at.tzinfo
+                else last_ok.finished_at.replace(tzinfo=timezone.utc)
+            )
+            if (now - finished) < timedelta(minutes=30):
+                return False
+        return True
     finally:
         db.close()
 
@@ -70,8 +108,15 @@ async def lifespan(_app: FastAPI):
     if sync_slots:
         scheduler.start()
 
+    startup_task = None
+    if _should_auto_sync_on_startup():
+        logger.info("Active DSP2 session detected on startup — triggering automatic background sync.")
+        startup_task = asyncio.create_task(_scheduled_bank_sync(trigger="startup"))
+
     yield
 
+    if startup_task and not startup_task.done():
+        startup_task.cancel()
     if scheduler.running:
         scheduler.shutdown(wait=False)
 

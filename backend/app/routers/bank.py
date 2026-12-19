@@ -31,14 +31,14 @@ def _as_utc(dt: datetime | None) -> datetime | None:
 
 @router.get("/api/bank/status", response_model=BankStatusOut)
 def get_bank_status(db: Session = Depends(get_db)) -> BankStatusOut:
-    """Return Caisse d'Epargne DSP2 connection health, consent expiry, and last sync info."""
+    """Return DSP2 connection health across all active sessions, earliest expiry, and last sync info."""
     client = EnableBankingClient()
     configured = client.is_configured()
 
-    latest_session = db.query(BankSession).order_by(BankSession.created_at.desc()).first()
+    all_sessions = db.query(BankSession).order_by(BankSession.created_at.desc()).all()
     last_sync = db.query(SyncLog).order_by(SyncLog.started_at.desc()).first()
 
-    if latest_session is None:
+    if not all_sessions:
         return BankStatusOut(
             connected=False,
             configured=configured,
@@ -46,24 +46,37 @@ def get_bank_status(db: Session = Depends(get_db)) -> BankStatusOut:
             last_sync_status=last_sync.status if last_sync else None,
             last_sync_error=last_sync.error_message if last_sync else None,
             accounts_count=0,
+            sessions_count=0,
         )
 
-    valid_until = _as_utc(latest_session.valid_until)
     now = datetime.now(timezone.utc)
+    active_sessions = [
+        s for s in all_sessions if (_as_utc(s.valid_until) or now) > now
+    ]
+
+    if active_sessions:
+        # Pick the earliest-expiring active session so renewal alerts trigger on time
+        ref_session = min(active_sessions, key=lambda s: _as_utc(s.valid_until) or now)
+        active_ids = [s.session_id for s in active_sessions]
+        accounts_count = db.query(Account).filter(Account.session_id.in_(active_ids)).count()
+        bank_names = list(dict.fromkeys(s.bank_name for s in active_sessions))
+        bank_label = ", ".join(bank_names)
+    else:
+        ref_session = all_sessions[0]
+        accounts_count = db.query(Account).count()
+        bank_label = ref_session.bank_name
+
+    valid_until = _as_utc(ref_session.valid_until)
     delta = valid_until - now if valid_until else timedelta(0)
     days_remaining = int(delta.total_seconds() // 86400)
-    consent_expired = delta.total_seconds() <= 0
+    consent_expired = len(active_sessions) == 0
     consent_expiring_soon = (not consent_expired) and (days_remaining < 10)
-
-    accounts_count = (
-        db.query(Account).filter(Account.session_id == latest_session.session_id).count()
-    )
 
     return BankStatusOut(
         connected=True,
         configured=configured,
-        bank_name=latest_session.bank_name,
-        session_id=latest_session.session_id,
+        bank_name=bank_label,
+        session_id=ref_session.session_id,
         valid_until=valid_until,
         days_remaining=max(days_remaining, 0),
         consent_expiring_soon=consent_expiring_soon,
@@ -72,13 +85,18 @@ def get_bank_status(db: Session = Depends(get_db)) -> BankStatusOut:
         last_sync_status=last_sync.status if last_sync else None,
         last_sync_error=last_sync.error_message if last_sync else None,
         accounts_count=accounts_count,
+        sessions_count=len(active_sessions) if active_sessions else len(all_sessions),
     )
 
 
 @router.get("/api/bank/connect", response_model=ConnectResponse)
-async def connect_bank(db: Session = Depends(get_db)) -> ConnectResponse:
+async def connect_bank(
+    aspsp_name: str | None = Query(default=None, description="Nom de la banque (défaut: Caisse d'Epargne)"),
+    aspsp_country: str | None = Query(default=None, description="Code pays ISO (défaut: FR)"),
+    db: Session = Depends(get_db),
+) -> ConnectResponse:
     """
-    Initiate Caisse d'Epargne read-only DSP2 consent via Enable Banking POST /auth.
+    Initiate read-only DSP2 consent via Enable Banking POST /auth.
     Generates a CSRF UUID state stored locally and verified on GET /callback.
     """
     # Clean up expired OAuth states (> 1 hour)
@@ -90,7 +108,11 @@ async def connect_bank(db: Session = Depends(get_db)) -> ConnectResponse:
     db.commit()
 
     client = EnableBankingClient()
-    auth_response = await client.start_auth(state=state)
+    auth_response = await client.start_auth(
+        state=state,
+        aspsp_name=aspsp_name,
+        aspsp_country=aspsp_country,
+    )
     auth_url = auth_response.get("url")
     if not auth_url:
         raise HTTPException(

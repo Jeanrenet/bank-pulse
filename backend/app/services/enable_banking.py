@@ -202,16 +202,22 @@ class EnableBankingClient:
             code=error_code or "ENABLE_BANKING_ERROR",
         )
 
-    async def start_auth(self, state: str) -> dict[str, Any]:
-        """Initiate read-only DSP2 consent for Caisse d'Epargne (valid 89 days)."""
+    async def start_auth(
+        self,
+        state: str,
+        *,
+        aspsp_name: str | None = None,
+        aspsp_country: str | None = None,
+    ) -> dict[str, Any]:
+        """Initiate read-only DSP2 consent (defaults to Caisse d'Epargne FR, valid 89 days)."""
         valid_until = (datetime.now(timezone.utc) + timedelta(days=89)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
         payload = {
             "access": {
                 "valid_until": valid_until,
             },
             "aspsp": {
-                "name": self.ASPSP_NAME,
-                "country": self.ASPSP_COUNTRY,
+                "name": (aspsp_name or self.ASPSP_NAME).strip(),
+                "country": (aspsp_country or self.ASPSP_COUNTRY).strip().upper(),
             },
             "state": state,
             "redirect_url": self.redirect_url,

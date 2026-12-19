@@ -114,6 +114,7 @@ class BankStatusOut(BaseModel):
     last_sync_status: str | None = None
     last_sync_error: str | None = None
     accounts_count: int = 0
+    sessions_count: int = 0
 
 
 class ConnectResponse(BaseModel):
