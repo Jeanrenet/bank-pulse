@@ -1,25 +1,46 @@
 import React from 'react';
-import { ArrowDownLeft, ArrowUpRight, Landmark, PiggyBank } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Landmark, TrendingUp } from 'lucide-react';
 import { formatCurrency } from '../utils/format';
 
 export default function KpiCards({ summary, selectedAccountUid, loading }) {
   const currency = summary?.currency || 'EUR';
-  const accountsCount = selectedAccountUid ? 1 : summary?.accounts?.length || 0;
-  const net = summary?.monthly_net ?? 0;
-  const savingsRate = summary?.savings_rate;
+  const totalWealth = summary?.total_wealth ?? summary?.total_balance ?? 0;
+  const liquidBalance = summary?.total_balance ?? 0;
+  const investedBalance = summary?.invested_balance ?? 0;
+  const enrichment = summary?.monthly_enrichment ?? summary?.monthly_net ?? 0;
+  const enrichmentPct = summary?.monthly_enrichment_pct;
+
+  const wealthSublabel = selectedAccountUid
+    ? 'Solde du compte sélectionné'
+    : investedBalance > 0
+    ? `Banques ${formatCurrency(liquidBalance, currency)} · Placements ${formatCurrency(investedBalance, currency)}`
+    : `${summary?.accounts?.length || 0} compte${(summary?.accounts?.length || 0) > 1 ? 's' : ''} bancaire${(summary?.accounts?.length || 0) > 1 ? 's' : ''}`;
+
+  const enrichmentSublabel =
+    enrichmentPct !== null && enrichmentPct !== undefined
+      ? `${enrichmentPct >= 0 ? '+' : ''}${enrichmentPct.toFixed(2)} % sur le mois`
+      : summary?.savings_rate !== null && summary?.savings_rate !== undefined
+      ? `Taux d'épargne : ${summary.savings_rate > 0 ? '+' : ''}${summary.savings_rate.toFixed(1)} %`
+      : 'Variation nette du patrimoine';
 
   const cards = [
     {
-      id: 'kpi-total-balance',
-      label: 'Patrimoine liquide total',
-      value: formatCurrency(summary?.total_balance ?? 0, currency),
-      sublabel:
-        accountsCount > 0
-          ? `${accountsCount} compte${accountsCount > 1 ? 's' : ''} sélectionné${accountsCount > 1 ? 's' : ''}`
-          : 'Aucun compte connecté',
+      id: 'kpi-total-wealth',
+      label: selectedAccountUid ? 'Solde du compte' : 'Patrimoine total',
+      value: formatCurrency(totalWealth, currency),
+      sublabel: wealthSublabel,
       icon: Landmark,
       iconBg: 'bg-slate-100 text-slate-700',
       valueClass: 'text-slate-900',
+    },
+    {
+      id: 'kpi-monthly-enrichment',
+      label: 'Enrichissement du mois',
+      value: formatCurrency(enrichment, currency, { signed: true }),
+      sublabel: enrichmentSublabel,
+      icon: TrendingUp,
+      iconBg: enrichment >= 0 ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600',
+      valueClass: enrichment >= 0 ? 'text-emerald-700' : 'text-rose-600',
     },
     {
       id: 'kpi-monthly-income',
@@ -42,22 +63,13 @@ export default function KpiCards({ summary, selectedAccountUid, loading }) {
       iconBg: 'bg-rose-50 text-rose-600',
       valueClass: 'text-rose-600',
     },
-    {
-      id: 'kpi-monthly-net',
-      label: 'Balance mensuelle / Épargne',
-      value: formatCurrency(net, currency, { signed: true }),
-      sublabel:
-        savingsRate !== null && savingsRate !== undefined
-          ? `Taux d'épargne : ${savingsRate > 0 ? '+' : ''}${savingsRate.toFixed(1)} %`
-          : 'Revenus − Dépenses',
-      icon: PiggyBank,
-      iconBg: net >= 0 ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600',
-      valueClass: net >= 0 ? 'text-emerald-700' : 'text-rose-600',
-    },
   ];
 
   return (
-    <section aria-label="Indicateurs financiers clés" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+    <section
+      aria-label="Indicateurs financiers clés"
+      className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
+    >
       {cards.map((card) => {
         const Icon = card.icon;
         return (
@@ -81,7 +93,9 @@ export default function KpiCards({ summary, selectedAccountUid, loading }) {
                   {card.value}
                 </p>
               )}
-              <p className="mt-1 text-xs text-slate-500">{card.sublabel}</p>
+              <p className="mt-1 truncate text-xs text-slate-500" title={card.sublabel}>
+                {card.sublabel}
+              </p>
             </div>
           </div>
         );

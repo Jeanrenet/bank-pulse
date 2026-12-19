@@ -88,16 +88,63 @@ class MonthlyCashflowItem(BaseModel):
     net: float
 
 
+class WealthAssetCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+    asset_type: str = Field(default="PEA", max_length=32)
+    institution: str = Field(default="", max_length=128)
+    current_value: float = Field(..., ge=0)
+    invested_amount: float | None = Field(default=None, ge=0)
+    currency: str = Field(default="EUR", max_length=8)
+
+
+class WealthAssetUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    asset_type: str | None = Field(default=None, max_length=32)
+    institution: str | None = Field(default=None, max_length=128)
+    current_value: float | None = Field(default=None, ge=0)
+    invested_amount: float | None = Field(default=None, ge=0)
+
+
+class WealthAssetOut(BaseModel):
+    id: int
+    name: str
+    asset_type: str
+    institution: str
+    current_value: float
+    invested_amount: float | None
+    gain: float | None = None
+    gain_pct: float | None = None
+    currency: str
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class WealthHistoryPoint(BaseModel):
+    month: str  # YYYY-MM
+    label: str
+    liquid: float
+    invested: float
+    total: float
+    change: float
+
+
 class DashboardSummaryOut(BaseModel):
     month: str
     total_balance: float
+    invested_balance: float = 0.0
+    total_wealth: float = 0.0
     monthly_income: float
     monthly_expenses: float
     monthly_net: float
+    monthly_enrichment: float = 0.0
+    monthly_enrichment_pct: float | None = None
     savings_rate: float | None
     currency: str
     category_breakdown: list[CategoryBreakdownItem]
     monthly_cashflow: list[MonthlyCashflowItem]
+    wealth_history: list[WealthHistoryPoint] = Field(default_factory=list)
+    wealth_assets: list[WealthAssetOut] = Field(default_factory=list)
     accounts: list[AccountOut]
 
 

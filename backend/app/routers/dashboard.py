@@ -1,4 +1,4 @@
-"""Dashboard KPIs, category donut breakdown, 6-month cashflow, and accounts endpoints."""
+"""Dashboard KPIs, category donut breakdown, 6-month cashflow, and net wealth enrichment endpoints."""
 
 from __future__ import annotations
 
@@ -9,12 +9,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import Account, Category, Transaction
+from app.models import Account, Category, Transaction, WealthAsset, WealthSnapshot
+from app.routers.wealth import serialize_asset
 from app.schemas import (
     AccountOut,
     CategoryBreakdownItem,
     DashboardSummaryOut,
     MonthlyCashflowItem,
+    WealthHistoryPoint,
 )
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
@@ -79,19 +81,22 @@ def get_dashboard_summary(
     account_uid: str | None = Query(default=None, description="Filtrer sur un compte précis"),
     db: Session = Depends(get_db),
 ) -> DashboardSummaryOut:
-    """Compute KPI cards, expense donut breakdown, and 6-month income vs expenses chart."""
+    """Compute KPI cards, wealth enrichment curve, expense donut breakdown, and 6-month cashflow."""
     year, month_num, month_key = _parse_month(month)
 
-    accounts_query = db.query(Account).order_by(Account.balance.desc(), Account.name.asc())
-    all_accounts = accounts_query.all()
+    all_accounts = db.query(Account).order_by(Account.balance.desc(), Account.name.asc()).all()
+    all_assets = db.query(WealthAsset).order_by(WealthAsset.current_value.desc(), WealthAsset.id.asc()).all()
 
     if account_uid:
         selected_accounts = [a for a in all_accounts if a.uid == account_uid]
+        invested_balance = 0.0
     else:
         selected_accounts = all_accounts
+        invested_balance = round(sum(a.current_value for a in all_assets), 2)
 
     total_balance = round(sum(a.balance for a in selected_accounts), 2)
-    currency = selected_accounts[0].currency if selected_accounts else "EUR"
+    total_wealth = round(total_balance + invested_balance, 2)
+    currency = selected_accounts[0].currency if selected_accounts else (all_assets[0].currency if all_assets else "EUR")
 
     # Build 6-month window ending on selected month
     months_window = _last_n_months(year, month_num, 6)
@@ -163,15 +168,74 @@ def get_dashboard_summary(
             )
         )
 
+    # Build 6-month wealth enrichment history
+    # Uses saved WealthSnapshots when available (for unfiltered global view) and reconstructs
+    # prior months backwards from current liquid balance and monthly net cashflows.
+    snapshots_by_month: dict[str, WealthSnapshot] = {}
+    if not account_uid:
+        for snap in db.query(WealthSnapshot).order_by(WealthSnapshot.snapshot_date.asc()).all():
+            snapshots_by_month[snap.snapshot_date[:7]] = snap
+
+    # Reconstruct liquid balances backwards from the end of the 6-month window
+    reconstructed_liquid: dict[str, float] = {}
+    running_liquid = total_balance
+    for item in reversed(cashflow):
+        reconstructed_liquid[item.month] = round(running_liquid, 2)
+        running_liquid -= item.net
+
+    wealth_history: list[WealthHistoryPoint] = []
+    prev_total: float | None = None
+    for item in cashflow:
+        snap = snapshots_by_month.get(item.month)
+        if snap is not None:
+            liq = round(snap.liquid_balance, 2)
+            inv = round(snap.invested_balance, 2)
+            tot = round(snap.total_wealth, 2)
+        else:
+            liq = reconstructed_liquid[item.month]
+            inv = invested_balance
+            tot = round(liq + inv, 2)
+
+        change = round(tot - prev_total, 2) if prev_total is not None else round(item.net, 2)
+        wealth_history.append(
+            WealthHistoryPoint(
+                month=item.month,
+                label=item.label,
+                liquid=liq,
+                invested=inv,
+                total=tot,
+                change=change,
+            )
+        )
+        prev_total = tot
+
+    # Monthly enrichment = variation of total wealth on the selected month
+    if len(wealth_history) >= 2:
+        current_pt = wealth_history[-1]
+        prev_pt = wealth_history[-2]
+        monthly_enrichment = round(current_pt.total - prev_pt.total, 2)
+        monthly_enrichment_pct = (
+            round((monthly_enrichment / prev_pt.total) * 100, 2) if prev_pt.total > 0 else None
+        )
+    else:
+        monthly_enrichment = monthly_net
+        monthly_enrichment_pct = None
+
     return DashboardSummaryOut(
         month=month_key,
         total_balance=total_balance,
+        invested_balance=invested_balance,
+        total_wealth=total_wealth,
         monthly_income=monthly_income,
         monthly_expenses=monthly_expenses,
         monthly_net=monthly_net,
+        monthly_enrichment=monthly_enrichment,
+        monthly_enrichment_pct=monthly_enrichment_pct,
         savings_rate=savings_rate,
         currency=currency,
         category_breakdown=breakdown,
         monthly_cashflow=cashflow,
+        wealth_history=wealth_history,
+        wealth_assets=[serialize_asset(a) for a in all_assets],
         accounts=[AccountOut.model_validate(a) for a in all_accounts],
     )

@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from app.config import settings
 from app.database import SessionLocal, init_db
 from app.models import BankSession, SyncLog
-from app.routers import bank, categories, dashboard, transactions
+from app.routers import bank, categories, dashboard, transactions, wealth
 from app.seed import seed_database
 from app.services.enable_banking import EnableBankingClient, EnableBankingError
 from app.services.sync_service import sync_all_accounts
@@ -162,3 +162,4 @@ app.include_router(bank.router)
 app.include_router(dashboard.router)
 app.include_router(transactions.router)
 app.include_router(categories.router)
+app.include_router(wealth.router)

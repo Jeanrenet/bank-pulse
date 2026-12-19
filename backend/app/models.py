@@ -128,3 +128,32 @@ class SyncLog(Base):
     transactions_added: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     accounts_synced: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class WealthAsset(Base):
+    """Manual investment or savings accounts not exposed via DSP2 (e.g. PEA, CTO, Assurance-Vie)."""
+
+    __tablename__ = "wealth_assets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    asset_type: Mapped[str] = mapped_column(String(32), nullable=False, default="PEA")
+    institution: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    current_value: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    invested_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
+    currency: Mapped[str] = mapped_column(String(8), nullable=False, default="EUR")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class WealthSnapshot(Base):
+    """Daily/periodic snapshots of total net wealth for tracking enrichment over time."""
+
+    __tablename__ = "wealth_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    snapshot_date: Mapped[str] = mapped_column(String(16), nullable=False, unique=True, index=True)  # YYYY-MM-DD
+    liquid_balance: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    invested_balance: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    total_wealth: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+

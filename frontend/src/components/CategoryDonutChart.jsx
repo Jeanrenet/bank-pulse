@@ -20,7 +20,7 @@ function CustomTooltip({ active, payload, currency }) {
         <span className="font-medium text-slate-900">{item.percentage.toFixed(1)} %</span>
       </div>
       <p className="mt-0.5 text-[11px] text-slate-400">
-        {item.count} opération{item.count > 1 ? 's' : ''} · Cliquer pour filtrer
+        {item.count} opération{item.count > 1 ? 's' : ''}
       </p>
     </div>
   );
@@ -34,6 +34,7 @@ export default function CategoryDonutChart({
   onSelectCategory,
 }) {
   const handleToggle = (catId) => {
+    if (!onSelectCategory) return;
     if (selectedCategoryId === catId) {
       onSelectCategory(null);
     } else {
@@ -46,9 +47,7 @@ export default function CategoryDonutChart({
       <div className="flex items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold text-slate-900">Dépenses par catégorie</h2>
-          <p className="text-xs text-slate-500">
-            Cliquez sur une catégorie pour filtrer le journal
-          </p>
+          <p className="text-xs text-slate-500">Répartition mensuelle de vos dépenses</p>
         </div>
         {selectedCategoryId && (
           <button

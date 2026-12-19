@@ -109,6 +109,26 @@ export const api = {
       }),
     });
   },
+
+  createWealthAsset(payload) {
+    return request('/api/wealth/assets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateWealthAsset(assetId, payload) {
+    return request(`/api/wealth/assets/${assetId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteWealthAsset(assetId) {
+    return request(`/api/wealth/assets/${assetId}`, {
+      method: 'DELETE',
+    });
+  },
 };
 
 export { ApiError };

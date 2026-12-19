@@ -422,3 +422,47 @@ def test_auto_connect_pending_banks(api_client, db_session, monkeypatch):
     ]
 
 
+def test_wealth_assets_pea_and_enrichment(api_client, db_session):
+    """Creating/updating a PEA asset updates total_wealth, gain_pct, and 6-month wealth_history."""
+    session = BankSession(
+        session_id="sess-w",
+        bank_name="Fortuneo",
+        valid_until=datetime.now(timezone.utc) + timedelta(days=80),
+        created_at=utcnow(),
+    )
+    account = Account(
+        uid="acc-w",
+        session_id="sess-w",
+        name="Compte Courant",
+        iban_masked="FR76 •••• •••• •••• 1111",
+        currency="EUR",
+        balance=5000.00,
+        updated_at=utcnow(),
+    )
+    db_session.add_all([session, account])
+    db_session.commit()
+
+    create_resp = api_client.post(
+        "/api/wealth/assets",
+        json={
+            "name": "PEA Fortuneo",
+            "asset_type": "PEA",
+            "current_value": 15000.00,
+            "invested_amount": 12000.00,
+        },
+    )
+    assert create_resp.status_code == 201
+    pea = create_resp.json()
+    assert pea["gain"] == 3000.00
+    assert pea["gain_pct"] == 25.0
+
+    dash = api_client.get("/api/dashboard/summary?month=2026-12").json()
+    assert dash["total_balance"] == 5000.00
+    assert dash["invested_balance"] == 15000.00
+    assert dash["total_wealth"] == 20000.00
+    assert len(dash["wealth_history"]) == 6
+    assert dash["wealth_history"][-1]["total"] == 20000.00
+    assert len(dash["wealth_assets"]) == 1
+
+
+

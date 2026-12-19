@@ -459,4 +459,10 @@ async def sync_all_accounts(
         db.commit()
         db.refresh(sync_log)
 
+    try:
+        from app.routers.wealth import record_wealth_snapshot
+        record_wealth_snapshot(db)
+    except Exception as exc:
+        logger.debug("Non-fatal wealth snapshot error: %s", exc)
+
     return sync_log

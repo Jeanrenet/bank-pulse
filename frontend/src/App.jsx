@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { SlidersHorizontal, X } from 'lucide-react';
 import { api } from './api/client';
 import { getCurrentMonthKey, shiftMonth } from './utils/format';
 import Header from './components/Header';
 import KpiCards from './components/KpiCards';
+import EnrichmentChart from './components/EnrichmentChart';
 import AccountsBar from './components/AccountsBar';
+import WealthAssetsSection from './components/WealthAssetsSection';
 import CategoryDonutChart from './components/CategoryDonutChart';
 import CashflowBarChart from './components/CashflowBarChart';
 import TransactionsTable from './components/TransactionsTable';
@@ -26,10 +29,11 @@ export default function App() {
   const [categories, setCategories] = useState([]);
 
   const [loadingSummary, setLoadingSummary] = useState(true);
-  const [loadingTransactions, setLoadingTransactions] = useState(true);
+  const [loadingTransactions, setLoadingTransactions] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [bankModalOpen, setBankModalOpen] = useState(false);
+  const [categorizeModalOpen, setCategorizeModalOpen] = useState(false);
   const [updatingTxId, setUpdatingTxId] = useState(null);
   const [toast, setToast] = useState(null);
 
@@ -39,14 +43,13 @@ export default function App() {
     setToast({ type, message });
   }, []);
 
-  // Auto-dismiss toast after 5s
   useEffect(() => {
     if (!toast) return undefined;
     const timer = setTimeout(() => setToast(null), 5000);
     return () => clearTimeout(timer);
   }, [toast]);
 
-  // Handle OAuth / DSP2 redirect query params (?connected=1, ?auth_error=..., ?sync_warning=...)
+  // Handle OAuth / DSP2 redirect query params
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const connected = params.get('connected');
@@ -101,6 +104,7 @@ export default function App() {
   }, [month, selectedAccountUid, showToast]);
 
   const fetchTransactions = useCallback(async () => {
+    if (!categorizeModalOpen) return;
     setLoadingTransactions(true);
     try {
       const data = await api.getTransactions({
@@ -115,7 +119,7 @@ export default function App() {
     } finally {
       setLoadingTransactions(false);
     }
-  }, [month, selectedAccountUid, selectedCategoryId, search, showToast]);
+  }, [categorizeModalOpen, month, selectedAccountUid, selectedCategoryId, search, showToast]);
 
   useEffect(() => {
     fetchStaticData();
@@ -126,11 +130,12 @@ export default function App() {
   }, [fetchSummary]);
 
   useEffect(() => {
+    if (!categorizeModalOpen) return undefined;
     const debounce = setTimeout(() => {
       fetchTransactions();
     }, search ? 150 : 0);
     return () => clearTimeout(debounce);
-  }, [fetchTransactions, search]);
+  }, [categorizeModalOpen, fetchTransactions, search]);
 
   const handleConnect = useCallback(
     async (aspspName = '', aspspCountry = '') => {
@@ -164,14 +169,14 @@ export default function App() {
     try {
       const result = await api.syncBank();
       showToast('success', result.message);
-      await Promise.all([fetchStaticData(), fetchSummary(), fetchTransactions()]);
+      await Promise.all([fetchStaticData(), fetchSummary()]);
     } catch (err) {
       showToast('error', err.message);
       await fetchStaticData();
     } finally {
       setSyncing(false);
     }
-  }, [fetchStaticData, fetchSummary, fetchTransactions, showToast]);
+  }, [fetchStaticData, fetchSummary, showToast]);
 
   // Auto-chain pending_banks from AUTO_CONNECT_BANKS, or open bank selector if none configured
   useEffect(() => {
@@ -211,7 +216,6 @@ export default function App() {
       return undefined;
     }
 
-    // Automatic sync on open if already connected and never synced or stale (> 2h)
     if (
       bankStatus.connected &&
       !bankStatus.consent_expired &&
@@ -255,7 +259,38 @@ export default function App() {
     }
   };
 
+  const handleCreateAsset = async (payload) => {
+    try {
+      await api.createWealthAsset(payload);
+      showToast('success', `${payload.name} ajouté à votre patrimoine.`);
+      await fetchSummary();
+    } catch (err) {
+      showToast('error', err.message);
+    }
+  };
+
+  const handleUpdateAsset = async (assetId, payload) => {
+    try {
+      await api.updateWealthAsset(assetId, payload);
+      showToast('success', 'Valorisation mise à jour.');
+      await fetchSummary();
+    } catch (err) {
+      showToast('error', err.message);
+    }
+  };
+
+  const handleDeleteAsset = async (assetId) => {
+    try {
+      await api.deleteWealthAsset(assetId);
+      showToast('success', 'Placement supprimé.');
+      await fetchSummary();
+    } catch (err) {
+      showToast('error', err.message);
+    }
+  };
+
   const accounts = summary?.accounts || [];
+  const wealthAssets = summary?.wealth_assets || [];
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -291,23 +326,20 @@ export default function App() {
           />
         )}
 
+        {/* 1. Patrimoine total, Enrichissement, Revenus & Dépenses */}
         <KpiCards
           summary={summary}
           selectedAccountUid={selectedAccountUid}
           loading={loadingSummary}
         />
 
-        <AccountsBar
-          accounts={accounts}
-          selectedAccountUid={selectedAccountUid}
-          onSelectAccount={(uid) => {
-            setSelectedAccountUid(uid);
-            setSelectedCategoryId(null);
-          }}
-          onAddAccount={() => setBankModalOpen(true)}
-          connecting={connecting}
+        {/* 2. Courbe d'enrichissement (6 mois) */}
+        <EnrichmentChart
+          data={summary?.wealth_history || []}
+          currency={summary?.currency || 'EUR'}
         />
 
+        {/* 3. Dépenses par catégorie & Revenus vs Dépenses */}
         <section
           aria-label="Analyses graphiques"
           className="grid grid-cols-1 gap-6 lg:grid-cols-2"
@@ -325,17 +357,39 @@ export default function App() {
           />
         </section>
 
-        <TransactionsTable
-          transactions={transactions}
-          categories={categories}
-          search={search}
-          onSearchChange={setSearch}
-          selectedCategoryId={selectedCategoryId}
-          onSelectCategory={setSelectedCategoryId}
-          onUpdateCategory={handleUpdateCategory}
-          updatingTxId={updatingTxId}
-          loading={loadingTransactions}
+        {/* 4. Comptes bancaires synchronisés */}
+        <AccountsBar
+          accounts={accounts}
+          selectedAccountUid={selectedAccountUid}
+          onSelectAccount={(uid) => {
+            setSelectedAccountUid(uid);
+            setSelectedCategoryId(null);
+          }}
+          onAddAccount={() => setBankModalOpen(true)}
+          connecting={connecting}
         />
+
+        {/* 5. Placements & PEA */}
+        {!selectedAccountUid && (
+          <WealthAssetsSection
+            assets={wealthAssets}
+            onCreateAsset={handleCreateAsset}
+            onUpdateAsset={handleUpdateAsset}
+            onDeleteAsset={handleDeleteAsset}
+          />
+        )}
+
+        {/* Discreet link to adjust categorization rules without cluttering the dashboard */}
+        <div className="flex justify-end pt-1">
+          <button
+            type="button"
+            onClick={() => setCategorizeModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 shadow-xs transition hover:border-slate-300 hover:text-slate-900"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Ajuster les catégories
+          </button>
+        </div>
       </main>
 
       <footer className="mx-auto max-w-7xl px-4 pb-8 pt-2 text-center text-xs text-slate-400 sm:px-6 lg:px-8">
@@ -348,6 +402,49 @@ export default function App() {
         onSelectBank={(name, country) => handleConnect(name, country)}
         connecting={connecting}
       />
+
+      {/* Optional categorization drawer/modal (hidden by default) */}
+      {categorizeModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCategorizeModalOpen(false);
+          }}
+        >
+          <div className="flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 shadow-popover">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-white px-5 py-3.5">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Ajuster la catégorisation
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Corrigez une catégorie en 1 clic pour affiner votre graphique « Dépenses par catégorie ».
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCategorizeModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4">
+              <TransactionsTable
+                transactions={transactions}
+                categories={categories}
+                search={search}
+                onSearchChange={setSearch}
+                selectedCategoryId={selectedCategoryId}
+                onSelectCategory={setSelectedCategoryId}
+                onUpdateCategory={handleUpdateCategory}
+                updatingTxId={updatingTxId}
+                loading={loadingTransactions}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       <Toast toast={toast} onClose={() => setToast(null)} />
     </div>
