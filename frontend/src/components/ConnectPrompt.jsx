@@ -11,15 +11,15 @@ export default function ConnectPrompt({ status, onConnect, connecting }) {
             Accès DSP2 strictement en lecture seule · Base locale SQLite
           </div>
           <h2 className="text-xl font-semibold tracking-tight text-slate-900">
-            Connectez vos comptes Caisse d&apos;Épargne via Enable Banking
+            Centralisez vos comptes bancaires via Enable Banking
           </h2>
           <p className="text-sm leading-relaxed text-slate-600">
-            Synchronisez automatiquement vos soldes et opérations comptabilisées (statut{' '}
+            Synchronisez automatiquement les soldes et opérations comptabilisées (statut{' '}
             <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-700">
               BOOK
             </code>
-            ) sans jamais partager vos identifiants bancaires. Aucune initiation de paiement
-            n&apos;est implémentée.
+            ) de toutes vos banques sans jamais partager vos identifiants. Aucune initiation de
+            paiement n&apos;est implémentée.
           </p>
 
           {status && !status.configured && (
@@ -45,7 +45,7 @@ export default function ConnectPrompt({ status, onConnect, connecting }) {
             className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <Lock className="h-4 w-4" />
-            {connecting ? 'Redirection en cours…' : "Connecter Caisse d'Épargne"}
+            {connecting ? 'Redirection en cours…' : 'Connecter une banque'}
             <ArrowRight className="h-4 w-4" />
           </button>
           <span className="text-xs text-slate-500">

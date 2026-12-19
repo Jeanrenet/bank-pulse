@@ -123,7 +123,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="BankPulse — Finances Personnelles (Lecture Seule DSP2)",
-    description="API locale de synchronisation et catégorisation bancaire Caisse d'Épargne via Enable Banking.",
+    description="API locale de centralisation, synchronisation et catégorisation bancaire multi-banques via Enable Banking.",
     version="1.0.0",
     lifespan=lifespan,
 )

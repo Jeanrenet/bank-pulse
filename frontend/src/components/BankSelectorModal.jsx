@@ -6,24 +6,19 @@ export default function BankSelectorModal({ open, onClose, onSelectBank, connect
   const [aspsps, setAspsps] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [search, setSearch] = useState("Caisse d'Epargne");
+  const [search, setSearch] = useState('');
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     setLoading(true);
     setError('');
+    setSearch('');
 
     api
       .getAspsps({ country: 'FR' })
       .then((list) => {
-        if (cancelled) return;
-        setAspsps(list || []);
-        // If no Caisse d'Epargne in list (e.g. Sandbox Mock ASPSP), clear search so user sees available banks
-        const hasCE = (list || []).some((b) =>
-          (b.name || '').toLowerCase().replace('é', 'e').includes('epargne')
-        );
-        setSearch(hasCE ? "Caisse" : '');
+        if (!cancelled) setAspsps(list || []);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);
@@ -39,7 +34,7 @@ export default function BankSelectorModal({ open, onClose, onSelectBank, connect
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    if (!q) return aspsps.slice(0, 60);
+    if (!q) return aspsps.slice(0, 80);
     return aspsps
       .filter((b) => {
         const name = (b.name || '')
@@ -48,7 +43,7 @@ export default function BankSelectorModal({ open, onClose, onSelectBank, connect
           .replace(/[\u0300-\u036f]/g, '');
         return name.includes(q);
       })
-      .slice(0, 60);
+      .slice(0, 80);
   }, [aspsps, search]);
 
   if (!open) return null;
@@ -69,10 +64,10 @@ export default function BankSelectorModal({ open, onClose, onSelectBank, connect
               Connexion DSP2 lecture seule
             </div>
             <h2 className="mt-1.5 text-base font-semibold text-slate-900">
-              Choisissez votre banque ou caisse régionale
+              Choisissez une banque à connecter
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Sélectionnez votre établissement exact dans la liste Enable Banking.
+              Sélectionnez votre établissement pour centraliser ses comptes et opérations.
             </p>
           </div>
           <button
@@ -95,7 +90,7 @@ export default function BankSelectorModal({ open, onClose, onSelectBank, connect
               autoFocus
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Rechercher (ex: Caisse d'Epargne, BoursoBank, Crédit Agricole…)"
+              placeholder="Rechercher une banque…"
               className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/5"
             />
             {search && (

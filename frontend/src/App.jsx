@@ -64,7 +64,7 @@ export default function App() {
       );
     } else if (connected === '1') {
       sessionStorage.removeItem(AUTO_CONNECT_SESSION_KEY);
-      showToast('success', "Connexion Caisse d'Épargne établie et tous vos comptes ont été synchronisés.");
+      showToast('success', 'Banque connectée et tous vos comptes ont été synchronisés.');
     }
 
     if (connected || authError || syncWarning) {
@@ -136,6 +136,10 @@ export default function App() {
     async (aspspName = '', aspspCountry = '') => {
       const safeName = typeof aspspName === 'string' ? aspspName : '';
       const safeCountry = typeof aspspCountry === 'string' ? aspspCountry : '';
+      if (!safeName) {
+        setBankModalOpen(true);
+        return;
+      }
       setConnecting(true);
       try {
         const { url } = await api.connectBank({
@@ -169,7 +173,7 @@ export default function App() {
     }
   }, [fetchStaticData, fetchSummary, fetchTransactions, showToast]);
 
-  // Automatic connection when Enable Banking is configured but no session exists yet
+  // Open bank selector automatically when Enable Banking is configured but no session exists yet
   useEffect(() => {
     if (!bankStatus || hadAuthErrorRef.current) return undefined;
 
@@ -179,11 +183,8 @@ export default function App() {
       !sessionStorage.getItem(AUTO_CONNECT_SESSION_KEY)
     ) {
       sessionStorage.setItem(AUTO_CONNECT_SESSION_KEY, '1');
-      showToast('info', "Clé Enable Banking détectée — connexion automatique à Caisse d'Épargne…");
-      const timer = setTimeout(() => {
-        handleConnect();
-      }, 900);
-      return () => clearTimeout(timer);
+      setBankModalOpen(true);
+      return undefined;
     }
 
     // Automatic sync on open if already connected and never synced or stale (> 2h)

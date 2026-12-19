@@ -124,6 +124,13 @@ async def connect_bank(
     Initiate read-only DSP2 consent via Enable Banking POST /auth.
     Generates a CSRF UUID state stored locally and verified on GET /callback.
     """
+    if not aspsp_name or not aspsp_name.strip():
+        raise EnableBankingError(
+            message="Sélectionnez votre banque dans la liste disponible.",
+            status_code=422,
+            code="SELECT_BANK",
+        )
+
     # Clean up expired OAuth states (> 1 hour)
     cutoff = utcnow() - timedelta(hours=1)
     db.query(OAuthState).filter(OAuthState.created_at < cutoff).delete()
@@ -133,8 +140,8 @@ async def connect_bank(
     db.commit()
 
     client = EnableBankingClient()
-    target_country = (aspsp_country or client.ASPSP_COUNTRY).strip().upper()
-    target_name = (aspsp_name or client.ASPSP_NAME).strip()
+    target_country = (aspsp_country or client.DEFAULT_COUNTRY).strip().upper()
+    target_name = aspsp_name.strip()
 
     try:
         auth_response = await client.start_auth(
@@ -144,31 +151,12 @@ async def connect_bank(
         )
     except EnableBankingError as exc:
         if exc.status_code == 422 and "WRONG_ASPSP" in exc.code:
-            available = await client.get_aspsps(country=target_country)
-            matches = [
-                a for a in available
-                if "caisse" in str(a.get("name") or "").lower()
-                and "epargne" in str(a.get("name") or "").lower().replace("é", "e")
-            ]
-            if not aspsp_name and len(matches) == 1 and matches[0].get("name") != target_name:
-                exact_name = str(matches[0]["name"])
-                logger.info("Auto-resolved ASPSP name '%s' -> '%s'", target_name, exact_name)
-                auth_response = await client.start_auth(
-                    state=state,
-                    aspsp_name=exact_name,
-                    aspsp_country=target_country,
-                )
-            else:
-                raise EnableBankingError(
-                    message=(
-                        "Sélectionnez votre caisse régionale Caisse d'Épargne (ou votre banque) "
-                        "dans la liste disponible."
-                    ),
-                    status_code=422,
-                    code="SELECT_BANK",
-                ) from exc
-        else:
-            raise
+            raise EnableBankingError(
+                message="Banque non reconnue. Sélectionnez votre établissement dans la liste.",
+                status_code=422,
+                code="SELECT_BANK",
+            ) from exc
+        raise
 
     auth_url = auth_response.get("url")
     if not auth_url:

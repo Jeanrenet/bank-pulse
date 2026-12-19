@@ -64,7 +64,7 @@ def extract_account_identifier(acc_data: dict[str, Any]) -> str:
     return ""
 
 
-def extract_account_name(acc_data: dict[str, Any], bank_name: str = "Caisse d'Épargne") -> str:
+def extract_account_name(acc_data: dict[str, Any], bank_name: str = "Banque") -> str:
     """Build a clear French display name for any account type (Compte courant, Livret A, etc.)."""
     for field in ("name", "product", "details"):
         val = str(acc_data.get(field) or "").strip()
@@ -195,7 +195,7 @@ def save_session_and_accounts(db: Session, session_payload: dict[str, Any]) -> B
         raise EnableBankingError("Réponse Enable Banking invalide : session_id manquant.", status_code=502)
 
     aspsp = session_payload.get("aspsp") or {}
-    bank_name = str(aspsp.get("name") or EnableBankingClient.ASPSP_NAME)
+    bank_name = str(aspsp.get("name") or "Banque")
 
     access = session_payload.get("access") or {}
     raw_valid_until = access.get("valid_until")
@@ -278,7 +278,7 @@ async def sync_all_accounts(
     all_sessions = db.query(BankSession).order_by(BankSession.created_at.desc()).all()
     if not all_sessions:
         raise EnableBankingError(
-            "Aucun compte bancaire connecté. Cliquez sur « Connecter Caisse d'Épargne » pour démarrer.",
+            "Aucun compte bancaire connecté. Cliquez sur « Connecter une banque » pour démarrer.",
             status_code=400,
             code="NO_SESSION",
         )

@@ -33,7 +33,7 @@ class EnableBankingConfigError(EnableBankingError):
 class EnableBankingSessionExpiredError(EnableBankingError):
     """Raised when the 90-day DSP2 bank consent or session has expired."""
 
-    def __init__(self, message: str = "Le consentement DSP2 a expiré. Veuillez renouveler votre connexion Caisse d'Épargne."):
+    def __init__(self, message: str = "Le consentement DSP2 a expiré. Veuillez renouveler votre connexion bancaire."):
         super().__init__(message, status_code=401, code="SESSION_EXPIRED")
 
 
@@ -45,7 +45,7 @@ class EnableBankingRateLimitError(EnableBankingError):
 
 
 class EnableBankingUnavailableError(EnableBankingError):
-    """Raised when Enable Banking or Caisse d'Épargne is temporarily unavailable."""
+    """Raised when Enable Banking or the bank is temporarily unavailable."""
 
     def __init__(self, message: str = "La banque ou le service Enable Banking est temporairement indisponible. Réessayez dans quelques minutes."):
         super().__init__(message, status_code=503, code="BANK_UNAVAILABLE")
@@ -55,6 +55,7 @@ class EnableBankingClient:
     """
     Strictly read-only client for Enable Banking API.
     Implemented endpoints ONLY:
+      - GET  /aspsps
       - POST /auth
       - POST /sessions
       - GET  /accounts/{uid}/balances
@@ -63,8 +64,7 @@ class EnableBankingClient:
     No payment initiation endpoint is ever exposed or called.
     """
 
-    ASPSP_NAME = "Caisse d'Epargne"  # Exact Enable Banking spelling (no accent on E)
-    ASPSP_COUNTRY = "FR"
+    DEFAULT_COUNTRY = "FR"
 
     def __init__(
         self,
@@ -158,7 +158,7 @@ class EnableBankingClient:
                 )
         except httpx.TimeoutException as exc:
             raise EnableBankingUnavailableError(
-                "Délai d'attente dépassé lors de la communication avec Enable Banking / Caisse d'Épargne."
+                "Délai d'attente dépassé lors de la communication avec l'API bancaire."
             ) from exc
         except httpx.RequestError as exc:
             raise EnableBankingUnavailableError(
@@ -231,11 +231,11 @@ class EnableBankingClient:
         self,
         state: str,
         *,
-        aspsp_name: str | None = None,
+        aspsp_name: str,
         aspsp_country: str | None = None,
         valid_days: int = 89,
     ) -> dict[str, Any]:
-        """Initiate read-only DSP2 consent (defaults to Caisse d'Epargne FR, valid 89 days)."""
+        """Initiate read-only DSP2 consent for the selected bank (valid 89 days)."""
         valid_until = (datetime.now(timezone.utc) + timedelta(days=valid_days)).strftime(
             "%Y-%m-%dT%H:%M:%S+00:00"
         )
@@ -244,8 +244,8 @@ class EnableBankingClient:
                 "valid_until": valid_until,
             },
             "aspsp": {
-                "name": (aspsp_name or self.ASPSP_NAME).strip(),
-                "country": (aspsp_country or self.ASPSP_COUNTRY).strip().upper(),
+                "name": aspsp_name.strip(),
+                "country": (aspsp_country or self.DEFAULT_COUNTRY).strip().upper(),
             },
             "state": state,
             "redirect_url": self.redirect_url,

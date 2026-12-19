@@ -48,7 +48,7 @@ export default function Header({
                     Lecture seule
                   </span>
                 </div>
-                <p className="text-xs text-slate-500">Finances personnelles · Caisse d&apos;Épargne</p>
+                <p className="text-xs text-slate-500">Finances personnelles · Multi-banques</p>
               </div>
             </div>
           </div>
@@ -141,12 +141,14 @@ export default function Header({
                 </div>
               ) : (
                 <div
-                  title={`Consentement Caisse d'Épargne valide encore ${bankStatus.days_remaining} jours`}
+                  title={`Consentement bancaire valide encore ${bankStatus.days_remaining} jours`}
                   className="inline-flex items-center gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-3 py-1.5 text-xs text-emerald-900"
                 >
                   <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                   <div className="flex flex-col leading-tight">
-                    <span className="font-medium">Caisse d&apos;Épargne</span>
+                    <span className="font-medium">
+                      {bankStatus.accounts_count} compte{bankStatus.accounts_count > 1 ? 's' : ''} connecté{bankStatus.accounts_count > 1 ? 's' : ''}
+                    </span>
                     <span className="text-[11px] text-emerald-700/90">
                       Synchro : {formatLastSync(bankStatus.last_sync_at)}
                     </span>
@@ -162,7 +164,7 @@ export default function Header({
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition hover:bg-slate-50 disabled:opacity-60"
               >
                 <Lock className="h-3.5 w-3.5 text-slate-600" />
-                {connecting ? 'Connexion…' : 'Connecter la banque'}
+                {connecting ? 'Connexion…' : 'Connecter une banque'}
               </button>
             )}
 

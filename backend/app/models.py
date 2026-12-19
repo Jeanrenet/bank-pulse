@@ -24,7 +24,7 @@ class BankSession(Base):
     __tablename__ = "sessions"
 
     session_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    bank_name: Mapped[str] = mapped_column(String(128), nullable=False, default="Caisse d'Epargne")
+    bank_name: Mapped[str] = mapped_column(String(128), nullable=False, default="Banque")
     valid_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
