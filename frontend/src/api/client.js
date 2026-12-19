@@ -60,8 +60,19 @@ export const api = {
     return request('/api/bank/status');
   },
 
-  connectBank() {
-    return request('/api/bank/connect');
+  getAspsps({ country = 'FR', search = '' } = {}) {
+    const params = new URLSearchParams();
+    if (country) params.set('country', country);
+    if (search && search.trim()) params.set('search', search.trim());
+    return request(`/api/bank/aspsps?${params.toString()}`);
+  },
+
+  connectBank({ aspspName = '', aspspCountry = '' } = {}) {
+    const params = new URLSearchParams();
+    if (aspspName) params.set('aspsp_name', aspspName);
+    if (aspspCountry) params.set('aspsp_country', aspspCountry);
+    const qs = params.toString();
+    return request(`/api/bank/connect${qs ? `?${qs}` : ''}`);
   },
 
   syncBank() {

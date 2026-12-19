@@ -91,12 +91,15 @@ def get_bank_status(db: Session = Depends(get_db)) -> BankStatusOut:
 
 @router.get("/api/bank/aspsps")
 async def list_available_aspsps(
-    country: str = Query(default="FR"),
+    country: str | None = Query(default="FR"),
     search: str | None = Query(default=None),
 ):
     """List available banks (ASPSPs) from Enable Banking for the configured application."""
     client = EnableBankingClient()
-    aspsps = await client.get_aspsps(country=country)
+    aspsps = await client.get_aspsps(country=country or "")
+    # Fallback to all countries (e.g. Sandbox Mock ASPSP) if country filter returned empty
+    if not aspsps and country:
+        aspsps = await client.get_aspsps(country="")
     if search and search.strip():
         needle = search.strip().lower()
         aspsps = [a for a in aspsps if needle in str(a.get("name") or "").lower()]
@@ -113,7 +116,7 @@ async def list_available_aspsps(
 
 @router.get("/api/bank/connect", response_model=ConnectResponse)
 async def connect_bank(
-    aspsp_name: str | None = Query(default=None, description="Nom de la banque (défaut: Caisse d'Epargne)"),
+    aspsp_name: str | None = Query(default=None, description="Nom exact de la banque Enable Banking"),
     aspsp_country: str | None = Query(default=None, description="Code pays ISO (défaut: FR)"),
     db: Session = Depends(get_db),
 ) -> ConnectResponse:
@@ -140,27 +143,30 @@ async def connect_bank(
             aspsp_country=target_country,
         )
     except EnableBankingError as exc:
-        # On 422, inspect available ASPSPs to either auto-match exact Caisse d'Epargne spelling or give a helpful hint
-        if exc.status_code == 422:
-            try:
-                available = await client.get_aspsps(country=target_country)
-                matches = [
-                    a for a in available
-                    if "caisse" in str(a.get("name") or "").lower()
-                    and "epargne" in str(a.get("name") or "").lower().replace("é", "e")
-                ]
-                if not aspsp_name and len(matches) == 1 and matches[0].get("name") != target_name:
-                    exact_name = str(matches[0]["name"])
-                    logger.info("Auto-resolved ASPSP name '%s' -> '%s'", target_name, exact_name)
-                    auth_response = await client.start_auth(
-                        state=state,
-                        aspsp_name=exact_name,
-                        aspsp_country=target_country,
-                    )
-                else:
-                    raise exc
-            except EnableBankingError:
-                raise exc
+        if exc.status_code == 422 and "WRONG_ASPSP" in exc.code:
+            available = await client.get_aspsps(country=target_country)
+            matches = [
+                a for a in available
+                if "caisse" in str(a.get("name") or "").lower()
+                and "epargne" in str(a.get("name") or "").lower().replace("é", "e")
+            ]
+            if not aspsp_name and len(matches) == 1 and matches[0].get("name") != target_name:
+                exact_name = str(matches[0]["name"])
+                logger.info("Auto-resolved ASPSP name '%s' -> '%s'", target_name, exact_name)
+                auth_response = await client.start_auth(
+                    state=state,
+                    aspsp_name=exact_name,
+                    aspsp_country=target_country,
+                )
+            else:
+                raise EnableBankingError(
+                    message=(
+                        "Sélectionnez votre caisse régionale Caisse d'Épargne (ou votre banque) "
+                        "dans la liste disponible."
+                    ),
+                    status_code=422,
+                    code="SELECT_BANK",
+                ) from exc
         else:
             raise
 

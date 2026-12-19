@@ -8,6 +8,7 @@ import CategoryDonutChart from './components/CategoryDonutChart';
 import CashflowBarChart from './components/CashflowBarChart';
 import TransactionsTable from './components/TransactionsTable';
 import ConnectPrompt from './components/ConnectPrompt';
+import BankSelectorModal from './components/BankSelectorModal';
 import Toast from './components/Toast';
 
 const AUTO_CONNECT_SESSION_KEY = 'bankpulse_autoconnect_tried';
@@ -28,6 +29,7 @@ export default function App() {
   const [loadingTransactions, setLoadingTransactions] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [bankModalOpen, setBankModalOpen] = useState(false);
   const [updatingTxId, setUpdatingTxId] = useState(null);
   const [toast, setToast] = useState(null);
 
@@ -130,16 +132,28 @@ export default function App() {
     return () => clearTimeout(debounce);
   }, [fetchTransactions, search]);
 
-  const handleConnect = useCallback(async () => {
-    setConnecting(true);
-    try {
-      const { url } = await api.connectBank();
-      window.location.href = url;
-    } catch (err) {
-      showToast('error', err.message);
-      setConnecting(false);
-    }
-  }, [showToast]);
+  const handleConnect = useCallback(
+    async (aspspName = '', aspspCountry = '') => {
+      const safeName = typeof aspspName === 'string' ? aspspName : '';
+      const safeCountry = typeof aspspCountry === 'string' ? aspspCountry : '';
+      setConnecting(true);
+      try {
+        const { url } = await api.connectBank({
+          aspspName: safeName,
+          aspspCountry: safeCountry,
+        });
+        window.location.href = url;
+      } catch (err) {
+        if (err.code === 'SELECT_BANK') {
+          setBankModalOpen(true);
+        } else {
+          showToast('error', err.message);
+        }
+        setConnecting(false);
+      }
+    },
+    [showToast]
+  );
 
   const handleSync = useCallback(async () => {
     setSyncing(true);
@@ -265,7 +279,7 @@ export default function App() {
             setSelectedAccountUid(uid);
             setSelectedCategoryId(null);
           }}
-          onAddAccount={handleConnect}
+          onAddAccount={() => setBankModalOpen(true)}
           connecting={connecting}
         />
 
@@ -302,6 +316,13 @@ export default function App() {
       <footer className="mx-auto max-w-7xl px-4 pb-8 pt-2 text-center text-xs text-slate-400 sm:px-6 lg:px-8">
         BankPulse · Auto-hébergé en lecture seule · Intégration Enable Banking (DSP2) · Données stockées localement dans SQLite
       </footer>
+
+      <BankSelectorModal
+        open={bankModalOpen}
+        onClose={() => setBankModalOpen(false)}
+        onSelectBank={(name, country) => handleConnect(name, country)}
+        connecting={connecting}
+      />
 
       <Toast toast={toast} onClose={() => setToast(null)} />
     </div>
