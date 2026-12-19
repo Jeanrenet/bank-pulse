@@ -172,14 +172,33 @@ class EnableBankingClient:
         return {}
 
     def _handle_error_response(self, response: httpx.Response) -> None:
+        raw_text = response.text[:1000]
         detail = ""
         error_code = ""
         try:
             data = response.json()
-            detail = data.get("message") or data.get("detail") or data.get("error_description") or ""
-            error_code = str(data.get("error") or data.get("code") or "").upper()
+            if isinstance(data, dict):
+                raw_detail = (
+                    data.get("message")
+                    or data.get("detail")
+                    or data.get("error_description")
+                    or data.get("error")
+                    or ""
+                )
+                detail = raw_detail if isinstance(raw_detail, str) else str(raw_detail)
+                error_code = str(data.get("error") or data.get("code") or "").upper()
+            else:
+                detail = str(data)
         except Exception:
-            detail = response.text[:300]
+            detail = raw_text[:300]
+
+        import logging
+        logging.getLogger(__name__).error(
+            "Enable Banking API error HTTP %d on %s: %s",
+            response.status_code,
+            response.request.url if response.request else "unknown",
+            raw_text,
+        )
 
         status = response.status_code
         if status == 429 or "RATE_LIMIT" in error_code or "TOO_MANY" in error_code:
@@ -197,10 +216,16 @@ class EnableBankingClient:
                 detail or f"Service bancaire temporairement indisponible (HTTP {status})."
             )
         raise EnableBankingError(
-            message=detail or f"Erreur API Enable Banking (HTTP {status}).",
+            message=detail or f"Erreur API Enable Banking (HTTP {status}) : {raw_text[:200]}",
             status_code=status,
             code=error_code or "ENABLE_BANKING_ERROR",
         )
+
+    async def get_aspsps(self, country: str = "FR") -> list[dict[str, Any]]:
+        """Fetch available read-only ASPSPs (banks) for a given country code."""
+        params = {"country": country.upper()} if country else None
+        data = await self._request("GET", "/aspsps", params=params)
+        return data.get("aspsps") or []
 
     async def start_auth(
         self,
@@ -208,9 +233,12 @@ class EnableBankingClient:
         *,
         aspsp_name: str | None = None,
         aspsp_country: str | None = None,
+        valid_days: int = 89,
     ) -> dict[str, Any]:
         """Initiate read-only DSP2 consent (defaults to Caisse d'Epargne FR, valid 89 days)."""
-        valid_until = (datetime.now(timezone.utc) + timedelta(days=89)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+        valid_until = (datetime.now(timezone.utc) + timedelta(days=valid_days)).strftime(
+            "%Y-%m-%dT%H:%M:%S+00:00"
+        )
         payload = {
             "access": {
                 "valid_until": valid_until,
