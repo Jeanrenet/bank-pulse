@@ -460,6 +460,12 @@ async def sync_all_accounts(
         db.refresh(sync_log)
 
     try:
+        from app.services.market_data import refresh_all_wealth_assets
+        await refresh_all_wealth_assets(db)
+    except Exception as exc:
+        logger.debug("Non-fatal PEA quote refresh error: %s", exc)
+
+    try:
         from app.routers.wealth import record_wealth_snapshot
         record_wealth_snapshot(db)
     except Exception as exc:

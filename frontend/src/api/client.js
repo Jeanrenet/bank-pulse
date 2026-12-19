@@ -129,6 +129,48 @@ export const api = {
       method: 'DELETE',
     });
   },
+
+  searchSecurities(query = '') {
+    const params = new URLSearchParams();
+    if (query) params.set('q', query);
+    return request(`/api/wealth/search?${params.toString()}`);
+  },
+
+  addWealthPosition(assetId, payload) {
+    return request(`/api/wealth/assets/${assetId}/positions`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateWealthPosition(positionId, payload) {
+    return request(`/api/wealth/positions/${positionId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteWealthPosition(positionId) {
+    return request(`/api/wealth/positions/${positionId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  importWealthCsv(assetId, { csvBase64, replaceExisting = true }) {
+    return request(`/api/wealth/assets/${assetId}/import-csv`, {
+      method: 'POST',
+      body: JSON.stringify({
+        csv_base64: csvBase64,
+        replace_existing: replaceExisting,
+      }),
+    });
+  },
+
+  refreshWealthQuotes() {
+    return request('/api/wealth/refresh', {
+      method: 'POST',
+    });
+  },
 };
 
 export { ApiError };

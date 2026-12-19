@@ -465,4 +465,85 @@ def test_wealth_assets_pea_and_enrichment(api_client, db_session):
     assert len(dash["wealth_assets"]) == 1
 
 
+def test_pea_csv_import_and_live_historical_valuation(api_client, monkeypatch):
+    """Importing a Fortuneo-style CSV resolves ISINs, fetches live/historical quotes, and drives the enrichment curve."""
+    from app.routers import wealth as wealth_router
+    from app.services import market_data
+
+    async def fake_fetch_quote(symbol: str, isin: str = ""):
+        if symbol == "CW8.PA":
+            return {
+                "last_price": 550.0,
+                "currency": "EUR",
+                "name": "Amundi MSCI World UCITS ETF (CW8)",
+                "monthly_prices": {
+                    "2026-07": 500.0,
+                    "2026-08": 510.0,
+                    "2026-09": 520.0,
+                    "2026-10": 530.0,
+                    "2026-11": 540.0,
+                    "2026-12": 550.0,
+                },
+            }
+        if symbol == "AI.PA":
+            return {
+                "last_price": 175.0,
+                "currency": "EUR",
+                "name": "Air Liquide",
+                "monthly_prices": {
+                    "2026-07": 160.0,
+                    "2026-11": 170.0,
+                    "2026-12": 175.0,
+                },
+            }
+        return None
+
+    monkeypatch.setattr(market_data, "fetch_quote_and_history", fake_fetch_quote)
+    monkeypatch.setattr(wealth_router, "fetch_quote_and_history", fake_fetch_quote)
+
+    # 1. Create empty PEA envelope
+    pea = api_client.post("/api/wealth/assets", json={"name": "PEA", "asset_type": "PEA"}).json()
+    asset_id = pea["id"]
+
+    # 2. Import Fortuneo-style semicolon CSV with metadata preamble, French commas, and cash row
+    csv_sample = (
+        "Portefeuille PEA;Export du 19/12/2026\n"
+        "\n"
+        "Libellé;Code ISIN;Quantité;PRU;Cours;Valorisation\n"
+        "AMUNDI MSCI WORLD;LU1681043599;10;480,00 €;548,50 €;5 485,00 €\n"
+        "AIR LIQUIDE;FR0000120073;20;150,00 €;172,00 €;3 440,00 €\n"
+        "Solde espèces;;;;;150,50 €\n"
+        "Total portefeuille;;;;;9 075,50 €\n"
+    )
+    imp = api_client.post(
+        f"/api/wealth/assets/{asset_id}/import-csv",
+        json={"csv_text": csv_sample, "replace_existing": True},
+    )
+    assert imp.status_code == 200
+    imp_data = imp.json()
+    assert imp_data["imported_count"] == 2
+    assert imp_data["prices_updated"] == 2
+    assert imp_data["detected_cash"] == 150.50
+
+    # Expected current value: 10*550 + 20*175 + 150.50 = 5500 + 3500 + 150.50 = 9150.50
+    asset_out = imp_data["asset"]
+    assert asset_out["is_live_tracked"] is True
+    assert asset_out["current_value"] == 9150.50
+    # Expected invested amount (cost basis): 10*480 + 20*150 + 150.50 = 7950.50 -> gain = 1200.00
+    assert asset_out["invested_amount"] == 7950.50
+    assert asset_out["gain"] == 1200.00
+
+    # 3. Verify 6-month enrichment curve reflects real historical PEA growth
+    dash = api_client.get("/api/dashboard/summary?month=2026-12").json()
+    history = {p["month"]: p for p in dash["wealth_history"]}
+    # 2026-07: 10*500 + 20*160 + 150.50 = 8350.50
+    assert history["2026-07"]["invested"] == 8350.50
+    # 2026-11: 10*540 + 20*170 + 150.50 = 8950.50
+    assert history["2026-11"]["invested"] == 8950.50
+    # 2026-12: 9150.50 -> monthly enrichment on Dec = +200.00
+    assert history["2026-12"]["invested"] == 9150.50
+    assert dash["monthly_enrichment"] == 200.00
+
+
+
 

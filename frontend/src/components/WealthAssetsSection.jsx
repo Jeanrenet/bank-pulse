@@ -1,19 +1,32 @@
 import React, { useState } from 'react';
-import { Check, Pencil, Plus, Trash2, TrendingUp, X } from 'lucide-react';
+import {
+  Check,
+  LineChart,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  TrendingUp,
+  X,
+} from 'lucide-react';
 import { formatCurrency } from '../utils/format';
 
 const ASSET_TYPES = ['PEA', 'CTO', 'Assurance-Vie', 'Livret', 'Crypto', 'Autre'];
+const MARKET_TYPES = new Set(['PEA', 'CTO']);
 
 export default function WealthAssetsSection({
   assets = [],
   onCreateAsset,
   onUpdateAsset,
   onDeleteAsset,
+  onOpenPortfolio,
+  onRefreshQuotes,
+  refreshingQuotes,
 }) {
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState('PEA');
   const [assetType, setAssetType] = useState('PEA');
-  const [institution, setInstitution] = useState('');
   const [currentValue, setCurrentValue] = useState('');
   const [investedAmount, setInvestedAmount] = useState('');
   const [saving, setSaving] = useState(false);
@@ -24,7 +37,11 @@ export default function WealthAssetsSection({
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const val = parseFloat(String(currentValue).replace(',', '.'));
+    const isMarketType = MARKET_TYPES.has(assetType);
+    const val =
+      currentValue.trim() !== ''
+        ? parseFloat(String(currentValue).replace(',', '.'))
+        : 0;
     if (Number.isNaN(val) || val < 0) return;
 
     const inv =
@@ -34,19 +51,22 @@ export default function WealthAssetsSection({
 
     setSaving(true);
     try {
-      await onCreateAsset({
+      const created = await onCreateAsset({
         name: name.trim() || assetType,
         asset_type: assetType,
-        institution: institution.trim(),
         current_value: val,
         invested_amount: inv !== null && !Number.isNaN(inv) ? inv : null,
       });
       setName('PEA');
       setAssetType('PEA');
-      setInstitution('');
       setCurrentValue('');
       setInvestedAmount('');
       setShowForm(false);
+
+      // If user created a PEA/CTO without manual total, immediately open the live positions / CSV importer
+      if (created && isMarketType && val === 0 && onOpenPortfolio) {
+        onOpenPortfolio(created.id);
+      }
     } finally {
       setSaving(false);
     }
@@ -55,7 +75,11 @@ export default function WealthAssetsSection({
   const startEdit = (asset) => {
     setEditingId(asset.id);
     setEditValue(String(asset.current_value));
-    setEditInvested(asset.invested_amount !== null && asset.invested_amount !== undefined ? String(asset.invested_amount) : '');
+    setEditInvested(
+      asset.invested_amount !== null && asset.invested_amount !== undefined
+        ? String(asset.invested_amount)
+        : ''
+    );
   };
 
   const saveEdit = async (assetId) => {
@@ -73,6 +97,7 @@ export default function WealthAssetsSection({
   };
 
   const totalInvested = assets.reduce((sum, a) => sum + Number(a.current_value || 0), 0);
+  const hasLivePositions = assets.some((a) => a.is_live_tracked);
 
   return (
     <section aria-label="Placements et PEA" className="space-y-2.5">
@@ -88,15 +113,29 @@ export default function WealthAssetsSection({
           )}
         </div>
 
-        <button
-          id="btn-add-pea"
-          type="button"
-          onClick={() => setShowForm((v) => !v)}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition hover:border-slate-300 hover:bg-slate-50"
-        >
-          {showForm ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
-          {showForm ? 'Annuler' : 'Ajouter un PEA / placement'}
-        </button>
+        <div className="flex items-center gap-2">
+          {hasLivePositions && (
+            <button
+              id="btn-refresh-pea-quotes"
+              type="button"
+              onClick={onRefreshQuotes}
+              disabled={refreshingQuotes}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs font-medium text-emerald-800 transition hover:bg-emerald-100/70 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshingQuotes ? 'animate-spin' : ''}`} />
+              {refreshingQuotes ? 'Mise à jour…' : 'Actualiser les cours'}
+            </button>
+          )}
+          <button
+            id="btn-add-pea"
+            type="button"
+            onClick={() => setShowForm((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition hover:border-slate-300 hover:bg-slate-50"
+          >
+            {showForm ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+            {showForm ? 'Annuler' : 'Ajouter un PEA / placement'}
+          </button>
+        </div>
       </div>
 
       {/* Add PEA / Asset Form */}
@@ -106,9 +145,9 @@ export default function WealthAssetsSection({
           className="rounded-2xl border border-slate-200 bg-white p-4 shadow-card"
         >
           <p className="mb-3 text-xs text-slate-500">
-            Les comptes titres (PEA, CTO, Assurance-Vie) ne sont généralement pas exposés par la
-            DSP2. Ajoutez votre PEA ici pour l&apos;intégrer à votre patrimoine total et à votre
-            courbe d&apos;enrichissement.
+            Pour un <strong>PEA ou CTO</strong>, laissez la valorisation vide pour{' '}
+            <strong>importer votre CSV courtier</strong> ou choisir vos ETF/actions : les cours
+            seront ensuite mis à jour <strong>automatiquement chaque jour</strong>.
           </p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <div>
@@ -135,22 +174,22 @@ export default function WealthAssetsSection({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Ex: PEA Fortuneo"
+                placeholder="Ex: PEA"
                 className="h-9 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-900 focus:border-slate-400 focus:outline-none"
               />
             </div>
             <div>
               <label className="mb-1 block text-[11px] font-medium text-slate-600">
-                Valorisation actuelle (€) *
+                Valorisation (€, vide = suivi auto)
               </label>
               <input
                 type="number"
                 step="0.01"
                 min="0"
-                required
+                required={!MARKET_TYPES.has(assetType)}
                 value={currentValue}
                 onChange={(e) => setCurrentValue(e.target.value)}
-                placeholder="15000"
+                placeholder={MARKET_TYPES.has(assetType) ? 'Automatique par titres' : '15000'}
                 className="h-9 w-full rounded-xl border border-slate-200 px-3 text-sm tabular-nums text-slate-900 focus:border-slate-400 focus:outline-none"
               />
             </div>
@@ -174,7 +213,11 @@ export default function WealthAssetsSection({
                 disabled={saving}
                 className="h-9 w-full rounded-xl bg-slate-900 px-4 text-sm font-medium text-white transition hover:bg-slate-800 disabled:opacity-60"
               >
-                {saving ? 'Enregistrement…' : 'Enregistrer'}
+                {saving
+                  ? 'Création…'
+                  : MARKET_TYPES.has(assetType) && !currentValue
+                  ? 'Configurer les titres →'
+                  : 'Enregistrer'}
               </button>
             </div>
           </div>
@@ -190,11 +233,12 @@ export default function WealthAssetsSection({
             </div>
             <div>
               <p className="text-sm font-medium text-slate-800">
-                Suivez votre PEA et vos placements dans votre enrichissement
+                Valorisation boursière automatique pour votre PEA
               </p>
               <p className="text-xs text-slate-500">
-                Les banques n&apos;exposent pas la valorisation des titres PEA via DSP2 — ajoutez-le
-                en 10 secondes et mettez-le à jour quand vous voulez.
+                Importez votre CSV courtier (Fortuneo, BoursoBank, Bourse Direct…) ou sélectionnez
+                vos ETF/actions : BankPulse met à jour les cours et l&apos;historique 6 mois tout
+                seul.
               </p>
             </div>
           </div>
@@ -210,6 +254,8 @@ export default function WealthAssetsSection({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {assets.map((asset) => {
             const isEditing = editingId === asset.id;
+            const supportsLive = MARKET_TYPES.has(asset.asset_type) || asset.is_live_tracked;
+
             return (
               <div
                 key={asset.id}
@@ -217,9 +263,17 @@ export default function WealthAssetsSection({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <span className="inline-block rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-700">
-                      {asset.asset_type}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-block rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-700">
+                        {asset.asset_type}
+                      </span>
+                      {asset.is_live_tracked && (
+                        <span className="inline-flex items-center gap-0.5 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
+                          <Sparkles className="h-2.5 w-2.5" />
+                          Cours auto ({asset.positions.length})
+                        </span>
+                      )}
+                    </div>
                     <p className="mt-1 truncate text-xs font-semibold text-slate-900">
                       {asset.name}
                     </p>
@@ -227,14 +281,16 @@ export default function WealthAssetsSection({
                   <div className="flex items-center gap-1">
                     {!isEditing && (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => startEdit(asset)}
-                          title="Mettre à jour la valorisation"
-                          className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
+                        {!asset.is_live_tracked && (
+                          <button
+                            type="button"
+                            onClick={() => startEdit(asset)}
+                            title="Mettre à jour la valorisation"
+                            className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onDeleteAsset(asset.id)}
@@ -297,10 +353,25 @@ export default function WealthAssetsSection({
                         }`}
                       >
                         {formatCurrency(asset.gain, asset.currency, { signed: true })}
-                        {asset.gain_pct !== null ? ` (${asset.gain_pct >= 0 ? '+' : ''}${asset.gain_pct}%)` : ''}
+                        {asset.gain_pct !== null
+                          ? ` (${asset.gain_pct >= 0 ? '+' : ''}${asset.gain_pct}%)`
+                          : ''}
                       </p>
                     ) : (
-                      <p className="mt-0.5 text-[11px] text-slate-400">Valorisation suivie</p>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        {asset.is_live_tracked ? 'Suivi boursier automatique' : 'Valorisation suivie'}
+                      </p>
+                    )}
+
+                    {supportsLive && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenPortfolio(asset.id)}
+                        className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-100"
+                      >
+                        <LineChart className="h-3.5 w-3.5" />
+                        {asset.is_live_tracked ? 'Gérer les titres / CSV' : 'Activer suivi auto (titres / CSV)'}
+                      </button>
                     )}
                   </div>
                 )}

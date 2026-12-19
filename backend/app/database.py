@@ -1,7 +1,7 @@
 """SQLite database engine and session management."""
 
 from collections.abc import Generator
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import settings
@@ -40,7 +40,19 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db(target_engine=None) -> None:
-    """Create all tables if they do not exist."""
+    """Create all tables if they do not exist and apply lightweight SQLite column migrations."""
     import app.models  # noqa: F401 - ensure models are registered on Base.metadata
 
-    Base.metadata.create_all(bind=target_engine or engine)
+    eng = target_engine or engine
+    Base.metadata.create_all(bind=eng)
+
+    if str(eng.url).startswith("sqlite"):
+        with eng.begin() as conn:
+            cols = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(wealth_assets)")).fetchall()
+            }
+            if cols and "cash_balance" not in cols:
+                conn.execute(
+                    text("ALTER TABLE wealth_assets ADD COLUMN cash_balance FLOAT NOT NULL DEFAULT 0.0")
+                )

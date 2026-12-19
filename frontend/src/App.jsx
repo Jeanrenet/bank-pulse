@@ -7,6 +7,7 @@ import KpiCards from './components/KpiCards';
 import EnrichmentChart from './components/EnrichmentChart';
 import AccountsBar from './components/AccountsBar';
 import WealthAssetsSection from './components/WealthAssetsSection';
+import PeaPortfolioModal from './components/PeaPortfolioModal';
 import CategoryDonutChart from './components/CategoryDonutChart';
 import CashflowBarChart from './components/CashflowBarChart';
 import TransactionsTable from './components/TransactionsTable';
@@ -32,7 +33,9 @@ export default function App() {
   const [loadingTransactions, setLoadingTransactions] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [refreshingQuotes, setRefreshingQuotes] = useState(false);
   const [bankModalOpen, setBankModalOpen] = useState(false);
+  const [activePortfolioAssetId, setActivePortfolioAssetId] = useState(null);
   const [categorizeModalOpen, setCategorizeModalOpen] = useState(false);
   const [updatingTxId, setUpdatingTxId] = useState(null);
   const [toast, setToast] = useState(null);
@@ -261,18 +264,20 @@ export default function App() {
 
   const handleCreateAsset = async (payload) => {
     try {
-      await api.createWealthAsset(payload);
+      const created = await api.createWealthAsset(payload);
       showToast('success', `${payload.name} ajouté à votre patrimoine.`);
       await fetchSummary();
+      return created;
     } catch (err) {
       showToast('error', err.message);
+      return null;
     }
   };
 
   const handleUpdateAsset = async (assetId, payload) => {
     try {
       await api.updateWealthAsset(assetId, payload);
-      showToast('success', 'Valorisation mise à jour.');
+      showToast('success', 'Placement mis à jour.');
       await fetchSummary();
     } catch (err) {
       showToast('error', err.message);
@@ -282,6 +287,7 @@ export default function App() {
   const handleDeleteAsset = async (assetId) => {
     try {
       await api.deleteWealthAsset(assetId);
+      if (activePortfolioAssetId === assetId) setActivePortfolioAssetId(null);
       showToast('success', 'Placement supprimé.');
       await fetchSummary();
     } catch (err) {
@@ -289,8 +295,66 @@ export default function App() {
     }
   };
 
+  const handleAddPosition = async (assetId, payload) => {
+    try {
+      await api.addWealthPosition(assetId, payload);
+      showToast('success', 'Titre ajouté et cours récupéré en direct.');
+      await fetchSummary();
+    } catch (err) {
+      showToast('error', err.message);
+    }
+  };
+
+  const handleUpdatePosition = async (positionId, payload) => {
+    try {
+      await api.updateWealthPosition(positionId, payload);
+      showToast('success', 'Ligne mise à jour.');
+      await fetchSummary();
+    } catch (err) {
+      showToast('error', err.message);
+    }
+  };
+
+  const handleDeletePosition = async (positionId) => {
+    try {
+      await api.deleteWealthPosition(positionId);
+      showToast('success', 'Ligne supprimée.');
+      await fetchSummary();
+    } catch (err) {
+      showToast('error', err.message);
+    }
+  };
+
+  const handleImportCsv = async (assetId, { csvBase64, replaceExisting }) => {
+    try {
+      const res = await api.importWealthCsv(assetId, { csvBase64, replaceExisting });
+      showToast(
+        'success',
+        `Import CSV réussi : ${res.imported_count} titre(s) importé(s), ${res.prices_updated} cours actualisé(s).`
+      );
+      await fetchSummary();
+    } catch (err) {
+      showToast('error', err.message);
+    }
+  };
+
+  const handleRefreshQuotes = async () => {
+    setRefreshingQuotes(true);
+    try {
+      const res = await api.refreshWealthQuotes();
+      showToast('success', res.message);
+      await fetchSummary();
+    } catch (err) {
+      showToast('error', err.message);
+    } finally {
+      setRefreshingQuotes(false);
+    }
+  };
+
   const accounts = summary?.accounts || [];
   const wealthAssets = summary?.wealth_assets || [];
+  const activePortfolioAsset =
+    wealthAssets.find((a) => a.id === activePortfolioAssetId) || null;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -369,13 +433,16 @@ export default function App() {
           connecting={connecting}
         />
 
-        {/* 5. Placements & PEA */}
+        {/* 5. Placements & PEA (Valorisation boursière automatique) */}
         {!selectedAccountUid && (
           <WealthAssetsSection
             assets={wealthAssets}
             onCreateAsset={handleCreateAsset}
             onUpdateAsset={handleUpdateAsset}
             onDeleteAsset={handleDeleteAsset}
+            onOpenPortfolio={(assetId) => setActivePortfolioAssetId(assetId)}
+            onRefreshQuotes={handleRefreshQuotes}
+            refreshingQuotes={refreshingQuotes}
           />
         )}
 
@@ -401,6 +468,19 @@ export default function App() {
         onClose={() => setBankModalOpen(false)}
         onSelectBank={(name, country) => handleConnect(name, country)}
         connecting={connecting}
+      />
+
+      <PeaPortfolioModal
+        asset={activePortfolioAsset}
+        open={Boolean(activePortfolioAsset)}
+        onClose={() => setActivePortfolioAssetId(null)}
+        onAddPosition={handleAddPosition}
+        onUpdatePosition={handleUpdatePosition}
+        onDeletePosition={handleDeletePosition}
+        onUpdateAsset={handleUpdateAsset}
+        onImportCsv={handleImportCsv}
+        onRefreshQuotes={handleRefreshQuotes}
+        refreshing={refreshingQuotes}
       />
 
       {/* Optional categorization drawer/modal (hidden by default) */}

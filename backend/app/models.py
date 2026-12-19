@@ -131,7 +131,7 @@ class SyncLog(Base):
 
 
 class WealthAsset(Base):
-    """Manual investment or savings accounts not exposed via DSP2 (e.g. PEA, CTO, Assurance-Vie)."""
+    """Investment or savings envelope not exposed via DSP2 (e.g. PEA, CTO, Assurance-Vie)."""
 
     __tablename__ = "wealth_assets"
 
@@ -141,8 +141,35 @@ class WealthAsset(Base):
     institution: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     current_value: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     invested_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cash_balance: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     currency: Mapped[str] = mapped_column(String(8), nullable=False, default="EUR")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    positions: Mapped[list["WealthPosition"]] = relationship(
+        "WealthPosition", back_populates="asset", cascade="all, delete-orphan"
+    )
+
+
+class WealthPosition(Base):
+    """Individual security (ETF/stock) held inside a PEA/CTO with automated live market pricing."""
+
+    __tablename__ = "wealth_positions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    asset_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("wealth_assets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    isin: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    quantity: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    avg_buy_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    currency: Mapped[str] = mapped_column(String(8), nullable=False, default="EUR")
+    price_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    monthly_prices_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+
+    asset: Mapped["WealthAsset"] = relationship("WealthAsset", back_populates="positions")
 
 
 class WealthSnapshot(Base):

@@ -88,12 +88,52 @@ class MonthlyCashflowItem(BaseModel):
     net: float
 
 
+class SecuritySearchItem(BaseModel):
+    symbol: str
+    isin: str = ""
+    name: str
+    exchange: str = ""
+    quote_type: str = ""
+    currency: str = "EUR"
+
+
+class WealthPositionCreate(BaseModel):
+    isin: str = Field(default="", max_length=32)
+    symbol: str = Field(default="", max_length=32)
+    name: str = Field(default="", max_length=255)
+    quantity: float = Field(..., gt=0)
+    avg_buy_price: float | None = Field(default=None, ge=0)
+
+
+class WealthPositionUpdate(BaseModel):
+    quantity: float | None = Field(default=None, gt=0)
+    avg_buy_price: float | None = Field(default=None, ge=0)
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class WealthPositionOut(BaseModel):
+    id: int
+    asset_id: int
+    isin: str
+    symbol: str
+    name: str
+    quantity: float
+    avg_buy_price: float | None = None
+    last_price: float | None = None
+    market_value: float = 0.0
+    gain: float | None = None
+    gain_pct: float | None = None
+    currency: str = "EUR"
+    price_updated_at: datetime | None = None
+
+
 class WealthAssetCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
     asset_type: str = Field(default="PEA", max_length=32)
     institution: str = Field(default="", max_length=128)
-    current_value: float = Field(..., ge=0)
+    current_value: float = Field(default=0.0, ge=0)
     invested_amount: float | None = Field(default=None, ge=0)
+    cash_balance: float = Field(default=0.0, ge=0)
     currency: str = Field(default="EUR", max_length=8)
 
 
@@ -103,6 +143,7 @@ class WealthAssetUpdate(BaseModel):
     institution: str | None = Field(default=None, max_length=128)
     current_value: float | None = Field(default=None, ge=0)
     invested_amount: float | None = Field(default=None, ge=0)
+    cash_balance: float | None = Field(default=None, ge=0)
 
 
 class WealthAssetOut(BaseModel):
@@ -112,12 +153,35 @@ class WealthAssetOut(BaseModel):
     institution: str
     current_value: float
     invested_amount: float | None
+    cash_balance: float = 0.0
     gain: float | None = None
     gain_pct: float | None = None
     currency: str
     updated_at: datetime
+    positions: list[WealthPositionOut] = Field(default_factory=list)
+    is_live_tracked: bool = False
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class CsvImportRequest(BaseModel):
+    csv_base64: str | None = None
+    csv_text: str | None = None
+    replace_existing: bool = True
+
+
+class CsvImportOut(BaseModel):
+    asset: WealthAssetOut
+    imported_count: int
+    prices_updated: int
+    detected_cash: float | None = None
+
+
+class WealthRefreshOut(BaseModel):
+    assets_refreshed: int
+    positions_updated: int
+    positions_total: int
+    message: str
 
 
 class WealthHistoryPoint(BaseModel):

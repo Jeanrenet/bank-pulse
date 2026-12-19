@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.models import Account, Category, Transaction, WealthAsset, WealthSnapshot
@@ -68,6 +69,39 @@ def _last_n_months(year: int, month: int, n: int = 6) -> list[tuple[int, int, st
     return result
 
 
+def _estimate_invested_for_month(all_assets: list[WealthAsset], month_key: str) -> float:
+    """Compute portfolio valuation for a given month using cached historical closing prices when present."""
+    total = 0.0
+    for asset in all_assets:
+        positions = asset.positions or []
+        if not positions:
+            total += float(asset.current_value or 0.0)
+            continue
+
+        asset_val = float(asset.cash_balance or 0.0)
+        for pos in positions:
+            hist: dict[str, float] = {}
+            try:
+                hist = json.loads(pos.monthly_prices_json or "{}")
+            except json.JSONDecodeError:
+                hist = {}
+
+            price = hist.get(month_key)
+            if price is None and hist:
+                # Pick closest prior month if available, else earliest available price
+                prior_months = sorted(k for k in hist.keys() if k <= month_key)
+                if prior_months:
+                    price = hist[prior_months[-1]]
+                else:
+                    price = hist[sorted(hist.keys())[0]]
+            if price is None:
+                price = pos.last_price if pos.last_price is not None else (pos.avg_buy_price or 0.0)
+            asset_val += pos.quantity * float(price)
+
+        total += asset_val
+    return round(total, 2)
+
+
 @router.get("/accounts", response_model=list[AccountOut])
 def list_accounts(db: Session = Depends(get_db)) -> list[AccountOut]:
     """Return all synchronized accounts ordered by balance descending."""
@@ -85,7 +119,12 @@ def get_dashboard_summary(
     year, month_num, month_key = _parse_month(month)
 
     all_accounts = db.query(Account).order_by(Account.balance.desc(), Account.name.asc()).all()
-    all_assets = db.query(WealthAsset).order_by(WealthAsset.current_value.desc(), WealthAsset.id.asc()).all()
+    all_assets = (
+        db.query(WealthAsset)
+        .options(joinedload(WealthAsset.positions))
+        .order_by(WealthAsset.current_value.desc(), WealthAsset.id.asc())
+        .all()
+    )
 
     if account_uid:
         selected_accounts = [a for a in all_accounts if a.uid == account_uid]
@@ -169,14 +208,12 @@ def get_dashboard_summary(
         )
 
     # Build 6-month wealth enrichment history
-    # Uses saved WealthSnapshots when available (for unfiltered global view) and reconstructs
-    # prior months backwards from current liquid balance and monthly net cashflows.
+    # Uses saved WealthSnapshots when available, plus real historical market prices for PEA positions
     snapshots_by_month: dict[str, WealthSnapshot] = {}
     if not account_uid:
         for snap in db.query(WealthSnapshot).order_by(WealthSnapshot.snapshot_date.asc()).all():
             snapshots_by_month[snap.snapshot_date[:7]] = snap
 
-    # Reconstruct liquid balances backwards from the end of the 6-month window
     reconstructed_liquid: dict[str, float] = {}
     running_liquid = total_balance
     for item in reversed(cashflow):
@@ -193,7 +230,7 @@ def get_dashboard_summary(
             tot = round(snap.total_wealth, 2)
         else:
             liq = reconstructed_liquid[item.month]
-            inv = invested_balance
+            inv = 0.0 if account_uid else _estimate_invested_for_month(all_assets, item.month)
             tot = round(liq + inv, 2)
 
         change = round(tot - prev_total, 2) if prev_total is not None else round(item.net, 2)
@@ -209,7 +246,6 @@ def get_dashboard_summary(
         )
         prev_total = tot
 
-    # Monthly enrichment = variation of total wealth on the selected month
     if len(wealth_history) >= 2:
         current_pt = wealth_history[-1]
         prev_pt = wealth_history[-2]
