@@ -20,7 +20,7 @@ def _find_env_file() -> str:
 class Settings(BaseSettings):
     enable_banking_app_id: str = ""
     private_key_path: str = "./private.pem"
-    redirect_url: str = "http://localhost:8000/callback"
+    redirect_url: str = "https://localhost:8000/callback"
     database_url: str = "sqlite:///./finances.db"
     frontend_url: str = "http://localhost:5173"
     sync_schedule_hours: str = "08:00,20:00"

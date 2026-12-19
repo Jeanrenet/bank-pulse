@@ -22,7 +22,7 @@ Vos soldes et opérations comptabilisées sont synchronisés dans une base **SQL
 - Un compte développeur gratuit sur [Enable Banking](https://enablebanking.com/) avec :
   - votre **Application ID** (`ENABLE_BANKING_APP_ID`),
   - votre clé privée RSA **`private.pem`** (générée dans le portail Enable Banking),
-  - l'URL de redirection **`http://localhost:8000/callback`** déclarée dans les paramètres de votre application Enable Banking.
+  - l'URL de redirection **`https://localhost:8000/callback`** déclarée dans les paramètres de votre application Enable Banking (Enable Banking exige `https://`).
 
 ---
 
@@ -49,25 +49,31 @@ cp .env.example .env
 ```env
 ENABLE_BANKING_APP_ID=votre-app-id-enable-banking
 PRIVATE_KEY_PATH=./private.pem
-REDIRECT_URL=http://localhost:8000/callback
+REDIRECT_URL=https://localhost:8000/callback
 DATABASE_URL=sqlite:///./finances.db
 FRONTEND_URL=http://localhost:5173
 SYNC_SCHEDULE_HOURS=08:00,20:00
 TIMEZONE=Europe/Paris
 ```
 
----
-
-## 3. Lancer le Backend (FastAPI)
-
-Dans un premier terminal, depuis la racine du projet :
+### Générer le certificat HTTPS local (une seule fois)
+Enable Banking exigeant `https://` pour l'URL de callback, générez un certificat local auto-signé à la racine du projet :
 
 ```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+openssl req -x509 -newkey rsa:2048 -keyout localhost-key.pem -out localhost-cert.pem -days 365 -nodes -subj "/CN=localhost"
+```
+
+---
+
+## 3. Lancer le Backend (FastAPI en HTTPS)
+
+Dans un premier terminal, depuis la **racine du projet** :
+
+```bash
+python3 -m venv backend/.venv
+source backend/.venv/bin/activate   # Sur Windows PowerShell : backend\.venv\Scripts\Activate.ps1
+pip install -r backend/requirements.txt
+python3 -m uvicorn app.main:app --app-dir backend --reload --host 0.0.0.0 --port 8000 --ssl-keyfile localhost-key.pem --ssl-certfile localhost-cert.pem
 ```
 
 Au premier démarrage, le backend :
@@ -75,7 +81,7 @@ Au premier démarrage, le backend :
 2. Insère automatiquement les **10 catégories par défaut** et un jeu complet de règles de catégorisation bancaire françaises.
 3. Planifie la synchronisation automatique quotidienne (max 2 fois/jour selon `SYNC_SCHEDULE_HOURS`).
 
-Documentation OpenAPI interactive disponible sur : `http://localhost:8000/docs`.
+Documentation OpenAPI interactive disponible sur : `https://localhost:8000/docs`.
 
 ---
 
@@ -89,6 +95,8 @@ npm install
 npm run dev
 ```
 
+Le proxy Vite (`frontend/vite.config.js`) pointe automatiquement vers `https://localhost:8000` (avec `secure: false` pour accepter votre certificat local auto-signé).
+
 Ouvrez ensuite votre navigateur sur **`http://localhost:5173`**.
 
 ---
@@ -98,7 +106,7 @@ Ouvrez ensuite votre navigateur sur **`http://localhost:5173`**.
 1. Sur le tableau de bord (`http://localhost:5173`), cliquez sur **« Connecter Caisse d'Épargne »**.
 2. Le backend appelle `POST https://api.enablebanking.com/auth` signé en JWT **RS256** (`kid = ENABLE_BANKING_APP_ID`) avec `aspsp = {"name": "Caisse d'Epargne", "country": "FR"}`, `psu_type = "personal"`, un `state` UUID vérifié au retour et une validité de **89 jours**.
 3. Vous êtes redirigé vers l'interface officielle de la Caisse d'Épargne pour valider le consentement DSP2 (Sécur'Pass) et sélectionner les comptes à partager (Compte courant, Livret A, etc.).
-4. Au retour sur `http://localhost:8000/callback`, le backend vérifie le `state`, échange le `code` via `POST /sessions`, enregistre votre session et vos comptes (avec IBAN masqué), puis lance une première synchronisation automatique avant de vous rediriger vers le tableau de bord.
+4. Au retour sur `https://localhost:8000/callback` *(acceptez l'avertissement de certificat local la première fois dans votre navigateur)*, le backend vérifie le `state`, échange le `code` via `POST /sessions`, enregistre votre session et vos comptes (avec IBAN masqué), puis lance une première synchronisation automatique avant de vous rediriger vers le tableau de bord.
 5. **Renouvellement 90 jours** : une alerte orange avec bouton **« Renouveler »** s'affiche automatiquement dans l'en-tête lorsque le consentement DSP2 expire dans moins de 10 jours.
 
 ---
