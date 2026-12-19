@@ -393,3 +393,32 @@ def test_multi_session_and_partial_account_isolation(db_session):
     assert db_session.get(Account, "acc-livret").iban_masked == "0001 •••• •••• •••• 5678"
     assert db_session.get(Account, "acc-joint").balance == 2200.50
 
+
+def test_auto_connect_pending_banks(api_client, db_session, monkeypatch):
+    """Banks listed in AUTO_CONNECT_BANKS without an active session appear in pending_banks."""
+    from app.config import settings
+
+    monkeypatch.setattr(
+        settings,
+        "auto_connect_banks",
+        "Fortuneo:FR, Caisse d'Epargne Ile-de-France:FR, BoursoBank",
+    )
+    db_session.add(
+        BankSession(
+            session_id="sess-fort",
+            bank_name="Fortuneo",
+            valid_until=datetime.now(timezone.utc) + timedelta(days=60),
+            created_at=utcnow(),
+        )
+    )
+    db_session.commit()
+
+    resp = api_client.get("/api/bank/status")
+    assert resp.status_code == 200
+    pending = resp.json()["pending_banks"]
+    assert pending == [
+        {"name": "Caisse d'Epargne Ile-de-France", "country": "FR"},
+        {"name": "BoursoBank", "country": "FR"},
+    ]
+
+

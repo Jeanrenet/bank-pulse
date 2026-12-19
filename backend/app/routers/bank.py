@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
@@ -14,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.models import Account, BankSession, OAuthState, SyncLog, utcnow
-from app.schemas import BankStatusOut, ConnectResponse, SyncResponse
+from app.schemas import BankStatusOut, ConnectResponse, PendingBankOut, SyncResponse
 from app.services.enable_banking import EnableBankingClient, EnableBankingError
 from app.services.sync_service import save_session_and_accounts, sync_all_accounts
 
@@ -27,6 +28,20 @@ def _as_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _normalize_bank_name(name: str) -> str:
+    decomposed = unicodedata.normalize("NFD", (name or "").strip().lower())
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def _compute_pending_banks(active_sessions: list[BankSession]) -> list[PendingBankOut]:
+    active_names = {_normalize_bank_name(s.bank_name) for s in active_sessions}
+    pending: list[PendingBankOut] = []
+    for name, country in settings.parsed_auto_connect_banks():
+        if _normalize_bank_name(name) not in active_names:
+            pending.append(PendingBankOut(name=name, country=country))
+    return pending
 
 
 @router.get("/api/bank/status", response_model=BankStatusOut)
@@ -47,6 +62,7 @@ def get_bank_status(db: Session = Depends(get_db)) -> BankStatusOut:
             last_sync_error=last_sync.error_message if last_sync else None,
             accounts_count=0,
             sessions_count=0,
+            pending_banks=_compute_pending_banks([]),
         )
 
     now = datetime.now(timezone.utc)
@@ -86,6 +102,7 @@ def get_bank_status(db: Session = Depends(get_db)) -> BankStatusOut:
         last_sync_error=last_sync.error_message if last_sync else None,
         accounts_count=accounts_count,
         sessions_count=len(active_sessions) if active_sessions else len(all_sessions),
+        pending_banks=_compute_pending_banks(active_sessions),
     )
 
 

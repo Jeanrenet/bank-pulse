@@ -173,9 +173,33 @@ export default function App() {
     }
   }, [fetchStaticData, fetchSummary, fetchTransactions, showToast]);
 
-  // Open bank selector automatically when Enable Banking is configured but no session exists yet
+  // Auto-chain pending_banks from AUTO_CONNECT_BANKS, or open bank selector if none configured
   useEffect(() => {
     if (!bankStatus || hadAuthErrorRef.current) return undefined;
+
+    const pending = bankStatus.pending_banks || [];
+    if (bankStatus.configured && pending.length > 0) {
+      let attempted = [];
+      try {
+        attempted = JSON.parse(sessionStorage.getItem('bankpulse_attempted_banks') || '[]');
+      } catch {
+        attempted = [];
+      }
+
+      const nextBank = pending.find(
+        (b) => !attempted.includes(`${b.country}:${b.name}`.toLowerCase())
+      );
+      if (nextBank) {
+        const key = `${nextBank.country}:${nextBank.name}`.toLowerCase();
+        sessionStorage.setItem('bankpulse_attempted_banks', JSON.stringify([...attempted, key]));
+        showToast('info', `Connexion automatique à ${nextBank.name}…`);
+        const timer = setTimeout(() => {
+          handleConnect(nextBank.name, nextBank.country);
+        }, 800);
+        return () => clearTimeout(timer);
+      }
+      return undefined;
+    }
 
     if (
       bankStatus.configured &&

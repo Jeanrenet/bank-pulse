@@ -101,6 +101,11 @@ class DashboardSummaryOut(BaseModel):
     accounts: list[AccountOut]
 
 
+class PendingBankOut(BaseModel):
+    name: str
+    country: str
+
+
 class BankStatusOut(BaseModel):
     connected: bool
     configured: bool
@@ -115,6 +120,7 @@ class BankStatusOut(BaseModel):
     last_sync_error: str | None = None
     accounts_count: int = 0
     sessions_count: int = 0
+    pending_banks: list[PendingBankOut] = Field(default_factory=list)
 
 
 class ConnectResponse(BaseModel):

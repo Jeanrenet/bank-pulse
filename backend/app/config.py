@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     sync_schedule_hours: str = "08:00,20:00"
     timezone: str = "Europe/Paris"
     enable_banking_api_base: str = "https://api.enablebanking.com"
+    auto_connect_banks: str = ""
 
     model_config = SettingsConfigDict(
         env_file=_find_env_file(),
@@ -59,6 +60,24 @@ class Settings(BaseSettings):
                 continue
         # Strictly enforce max 2 scheduled runs per day for DSP2 compliance
         return slots[:2]
+
+    def parsed_auto_connect_banks(self) -> list[tuple[str, str]]:
+        """Parse AUTO_CONNECT_BANKS into [(aspsp_name, country_code), ...]."""
+        banks: list[tuple[str, str]] = []
+        for raw in self.auto_connect_banks.split(","):
+            entry = raw.strip()
+            if not entry:
+                continue
+            if ":" in entry:
+                name_part, country_part = entry.rsplit(":", 1)
+                name = name_part.strip()
+                country = country_part.strip().upper() or "FR"
+            else:
+                name = entry
+                country = "FR"
+            if name:
+                banks.append((name, country))
+        return banks
 
 
 settings = Settings()

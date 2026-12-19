@@ -27,8 +27,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-scheduler = AsyncIOScheduler(timezone=settings.timezone)
-
 
 async def _scheduled_bank_sync(trigger: str = "scheduled") -> None:
     """Background sync job executed at most twice a day to respect DSP2 rate limits."""
@@ -95,6 +93,7 @@ async def lifespan(_app: FastAPI):
         db.close()
 
     # Configure max 2 daily scheduled syncs
+    scheduler = AsyncIOScheduler(timezone=settings.timezone)
     sync_slots = settings.parsed_sync_hours()
     for idx, (hour, minute) in enumerate(sync_slots, start=1):
         scheduler.add_job(
