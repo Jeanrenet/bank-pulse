@@ -133,7 +133,8 @@ export const api = {
   searchSecurities(query = '') {
     const params = new URLSearchParams();
     if (query) params.set('q', query);
-    return request(`/api/wealth/search?${params.toString()}`);
+    const qs = params.toString();
+    return request(`/api/wealth/search${qs ? `?${qs}` : ''}`);
   },
 
   addWealthPosition(assetId, payload) {

@@ -177,8 +177,8 @@ export default function PeaPortfolioModal({
     >
       <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-popover">
         {/* Header */}
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 p-5">
-          <div>
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 p-5 sm:flex-nowrap">
+          <div className="min-w-0 flex-1">
             <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700">
               <Sparkles className="h-3 w-3" />
               Valorisation boursière automatique (cours quotidiens + historique 6 mois)
@@ -192,7 +192,7 @@ export default function PeaPortfolioModal({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {positions.length > 0 && (
               <button
                 type="button"
