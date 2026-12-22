@@ -131,7 +131,7 @@ class SyncLog(Base):
 
 
 class WealthAsset(Base):
-    """Investment or savings envelope not exposed via DSP2 (e.g. PEA, CTO, Assurance-Vie)."""
+    """Investment or savings envelope (e.g. PEA, CTO, Assurance-Vie), manual or Woob-synced."""
 
     __tablename__ = "wealth_assets"
 
@@ -143,6 +143,8 @@ class WealthAsset(Base):
     invested_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
     cash_balance: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     currency: Mapped[str] = mapped_column(String(8), nullable=False, default="EUR")
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")  # manual|woob
+    external_uid: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
     positions: Mapped[list["WealthPosition"]] = relationship(
@@ -170,6 +172,22 @@ class WealthPosition(Base):
     monthly_prices_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
 
     asset: Mapped["WealthAsset"] = relationship("WealthAsset", back_populates="positions")
+
+
+class WoobConnection(Base):
+    """Encrypted local Woob bank/broker connection (supports PEA, CTO, Assurance-Vie, Livrets, and checking)."""
+
+    __tablename__ = "woob_connections"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    module_name: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    display_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    sync_scope: Mapped[str] = mapped_column(String(32), nullable=False, default="all")  # all|wealth_only
+    credentials_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")  # ok|2fa_required|error|pending
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
 class WealthSnapshot(Base):

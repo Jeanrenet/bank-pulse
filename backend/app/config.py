@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     timezone: str = "Europe/Paris"
     enable_banking_api_base: str = "https://api.enablebanking.com"
     auto_connect_banks: str = ""
+    woob_data_dir: str = "./.woob_data"
+    woob_encryption_key: str = ""
 
     model_config = SettingsConfigDict(
         env_file=_find_env_file(),

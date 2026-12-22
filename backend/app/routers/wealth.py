@@ -88,6 +88,7 @@ def serialize_asset(asset: WealthAsset) -> WealthAssetOut:
         gain=gain,
         gain_pct=gain_pct,
         currency=asset.currency,
+        source=getattr(asset, "source", "manual") or "manual",
         updated_at=asset.updated_at,
         positions=positions_out,
         is_live_tracked=len(positions_out) > 0,

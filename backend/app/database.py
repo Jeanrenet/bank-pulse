@@ -56,3 +56,11 @@ def init_db(target_engine=None) -> None:
                 conn.execute(
                     text("ALTER TABLE wealth_assets ADD COLUMN cash_balance FLOAT NOT NULL DEFAULT 0.0")
                 )
+            if cols and "source" not in cols:
+                conn.execute(
+                    text("ALTER TABLE wealth_assets ADD COLUMN source VARCHAR(32) NOT NULL DEFAULT 'manual'")
+                )
+            if cols and "external_uid" not in cols:
+                conn.execute(
+                    text("ALTER TABLE wealth_assets ADD COLUMN external_uid VARCHAR(255)")
+                )

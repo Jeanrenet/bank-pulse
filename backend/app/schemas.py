@@ -157,6 +157,7 @@ class WealthAssetOut(BaseModel):
     gain: float | None = None
     gain_pct: float | None = None
     currency: str
+    source: str = "manual"
     updated_at: datetime
     positions: list[WealthPositionOut] = Field(default_factory=list)
     is_live_tracked: bool = False
@@ -231,6 +232,7 @@ class BankStatusOut(BaseModel):
     last_sync_error: str | None = None
     accounts_count: int = 0
     sessions_count: int = 0
+    woob_connections_count: int = 0
     pending_banks: list[PendingBankOut] = Field(default_factory=list)
 
 
@@ -245,3 +247,84 @@ class SyncResponse(BaseModel):
     transactions_added: int
     synced_at: datetime
     message: str
+
+
+# --- Woob (Direct French bank & PEA/CTO/Assurance-Vie sync) ---
+
+
+class WoobModuleOut(BaseModel):
+    name: str
+    label: str
+    description: str = ""
+    supports_wealth: bool = True
+
+
+class WoobFieldChoice(BaseModel):
+    value: str
+    label: str
+
+
+class WoobFieldOut(BaseModel):
+    id: str
+    label: str
+    description: str = ""
+    masked: bool = False
+    required: bool = True
+    default: str = ""
+    choices: list[WoobFieldChoice] = Field(default_factory=list)
+
+
+class WoobConnectionOut(BaseModel):
+    id: int
+    module_name: str
+    display_name: str
+    sync_scope: str
+    status: str
+    last_sync_at: datetime | None = None
+    last_error: str | None = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class WoobStatusOut(BaseModel):
+    installed: bool
+    version: str | None = None
+    connections: list[WoobConnectionOut] = Field(default_factory=list)
+
+
+class WoobConnectionCreate(BaseModel):
+    module_name: str = Field(..., min_length=1, max_length=64)
+    display_name: str = Field(default="", max_length=128)
+    sync_scope: str = Field(default="wealth_only")  # wealth_only | all
+    credentials: dict[str, str] = Field(default_factory=dict)
+
+
+class WoobConnectionUpdate(BaseModel):
+    display_name: str | None = Field(default=None, max_length=128)
+    sync_scope: str | None = Field(default=None)
+    credentials: dict[str, str] | None = Field(default=None)
+
+
+class WoobSyncRequest(BaseModel):
+    answers: dict[str, str] = Field(default_factory=dict)
+    resume: bool = False
+
+
+class WoobChallengeField(BaseModel):
+    id: str
+    label: str
+    masked: bool = False
+
+
+class WoobSyncResultOut(BaseModel):
+    status: str  # ok | 2fa_otp | 2fa_app | error
+    connection: WoobConnectionOut
+    message: str
+    accounts_synced: int = 0
+    wealth_assets_synced: int = 0
+    positions_synced: int = 0
+    transactions_added: int = 0
+    challenge_fields: list[WoobChallengeField] = Field(default_factory=list)
+    medium_type: str | None = None
+    medium_label: str | None = None

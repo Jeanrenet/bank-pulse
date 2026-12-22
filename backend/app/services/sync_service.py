@@ -275,7 +275,11 @@ async def sync_all_accounts(
     """
     eb_client = client or EnableBankingClient()
 
-    all_sessions = db.query(BankSession).order_by(BankSession.created_at.desc()).all()
+    all_sessions = [
+        s
+        for s in db.query(BankSession).order_by(BankSession.created_at.desc()).all()
+        if not s.session_id.startswith("woob:")
+    ]
     if not all_sessions:
         raise EnableBankingError(
             "Aucun compte bancaire connecté. Cliquez sur « Connecter une banque » pour démarrer.",

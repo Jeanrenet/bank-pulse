@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Check,
   LineChart,
+  Link2,
   Pencil,
   Plus,
   RefreshCw,
@@ -21,6 +22,7 @@ export default function WealthAssetsSection({
   onUpdateAsset,
   onDeleteAsset,
   onOpenPortfolio,
+  onOpenWoob,
   onRefreshQuotes,
   refreshingQuotes,
 }) {
@@ -113,7 +115,18 @@ export default function WealthAssetsSection({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenWoob && (
+            <button
+              id="btn-connect-woob"
+              type="button"
+              onClick={onOpenWoob}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-indigo-700"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              Synchroniser via Woob
+            </button>
+          )}
           {hasLivePositions && (
             <button
               id="btn-refresh-pea-quotes"
@@ -133,7 +146,7 @@ export default function WealthAssetsSection({
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs transition hover:border-slate-300 hover:bg-slate-50"
           >
             {showForm ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
-            {showForm ? 'Annuler' : 'Ajouter un PEA / placement'}
+            {showForm ? 'Annuler' : 'Ajouter manuellement / CSV'}
           </button>
         </div>
       </div>
@@ -233,22 +246,32 @@ export default function WealthAssetsSection({
             </div>
             <div>
               <p className="text-sm font-medium text-slate-800">
-                Valorisation boursière automatique pour votre PEA
+                Synchronisez automatiquement votre PEA via Woob (ou import CSV)
               </p>
               <p className="text-xs text-slate-500">
-                Importez votre CSV courtier (Fortuneo, BoursoBank, Bourse Direct…) ou sélectionnez
-                vos ETF/actions : BankPulse met à jour les cours et l&apos;historique 6 mois tout
-                seul.
+                Connectez votre banque via Woob en local pour remonter directement votre PEA, vos
+                titres et votre valorisation exacte.
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowForm(true)}
-            className="shrink-0 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-slate-800"
-          >
-            + Ajouter mon PEA
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {onOpenWoob && (
+              <button
+                type="button"
+                onClick={onOpenWoob}
+                className="rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-indigo-700"
+              >
+                Connecter via Woob
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowForm(true)}
+              className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+            >
+              + Manuel / CSV
+            </button>
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -267,10 +290,15 @@ export default function WealthAssetsSection({
                       <span className="inline-block rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-700">
                         {asset.asset_type}
                       </span>
+                      {asset.source === 'woob' && (
+                        <span className="inline-flex items-center gap-0.5 rounded-md bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                          Woob
+                        </span>
+                      )}
                       {asset.is_live_tracked && (
                         <span className="inline-flex items-center gap-0.5 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
                           <Sparkles className="h-2.5 w-2.5" />
-                          Cours auto ({asset.positions.length})
+                          {asset.positions.length} titre{asset.positions.length > 1 ? 's' : ''}
                         </span>
                       )}
                     </div>

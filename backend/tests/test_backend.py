@@ -545,5 +545,186 @@ def test_pea_csv_import_and_live_historical_valuation(api_client, monkeypatch):
     assert dash["monthly_enrichment"] == 200.00
 
 
+def test_woob_status_modules_and_encryption(api_client, tmp_path, monkeypatch):
+    """Verify local Fernet encryption round-trip, /api/woob/status, and /api/woob/modules."""
+    from cryptography.fernet import Fernet
+    from app.config import settings
+    from app.services.woob_service import decrypt_credentials, encrypt_credentials
+
+    monkeypatch.setattr(settings, "woob_encryption_key", Fernet.generate_key().decode("utf-8"))
+    monkeypatch.setattr(settings, "woob_data_dir", str(tmp_path / "woob_data"))
+
+    secret = {"login": "12345678", "password": "super-secret-password"}
+    token = encrypt_credentials(secret)
+    assert "super-secret-password" not in token
+    assert decrypt_credentials(token) == secret
+
+    st = api_client.get("/api/woob/status")
+    assert st.status_code == 200
+    st_data = st.json()
+    assert st_data["installed"] is True
+    assert st_data["version"]
+    assert st_data["connections"] == []
+
+    mods = api_client.get("/api/woob/modules?search=fortuneo")
+    assert mods.status_code == 200
+    mod_list = mods.json()
+    assert any(m["name"] == "fortuneo" and m["supports_wealth"] is True for m in mod_list)
+
+
+def test_woob_2fa_scopes_and_cleanup(api_client, db_session, tmp_path, monkeypatch):
+    """Verify Woob 2FA OTP flow, wealth_only vs all sync scopes, deduplication, and cascade delete."""
+    from cryptography.fernet import Fernet
+    from app.config import settings
+    from app.models import WealthAsset, WealthPosition, WoobConnection
+    from app.services import woob_service
+
+    monkeypatch.setattr(settings, "woob_encryption_key", Fernet.generate_key().decode("utf-8"))
+    monkeypatch.setattr(settings, "woob_data_dir", str(tmp_path / "woob_data"))
+
+    async def noop_enrich(db, conn_id):
+        return None
+
+    monkeypatch.setattr(woob_service, "_enrich_positions_history", noop_enrich)
+
+    sample_accounts = [
+        {
+            "id": "chk-1",
+            "label": "Compte Courant Fortuneo",
+            "iban": "FR7614518000001234567890123",
+            "number": "12345678901",
+            "currency": "EUR",
+            "balance": 2400.00,
+            "is_wealth": False,
+            "asset_type": "Placement",
+            "invested_amount": None,
+            "cash_balance": 0.0,
+            "investments": [],
+            "transactions": [
+                {
+                    "id": "tx-woob-1",
+                    "booking_date": "2026-12-12",
+                    "amount": -52.40,
+                    "label": "CARREFOUR MARKET",
+                    "raw_label": "CARTE 12/12 CARREFOUR MARKET",
+                }
+            ],
+        },
+        {
+            "id": "pea-1",
+            "label": "PEA Fortuneo",
+            "iban": "",
+            "number": "PEA001",
+            "currency": "EUR",
+            "balance": 12500.00,
+            "is_wealth": True,
+            "asset_type": "PEA",
+            "invested_amount": 10000.00,
+            "cash_balance": 350.00,
+            "investments": [
+                {
+                    "isin": "LU1681043599",
+                    "symbol": "CW8.PA",
+                    "name": "Amundi MSCI World",
+                    "quantity": 15.0,
+                    "avg_buy_price": 480.0,
+                    "last_price": 550.0,
+                    "currency": "EUR",
+                },
+                {
+                    "isin": "FR0000120073",
+                    "symbol": "AI.PA",
+                    "name": "Air Liquide",
+                    "quantity": 22.0,
+                    "avg_buy_price": 150.0,
+                    "last_price": 177.2727,
+                    "currency": "EUR",
+                },
+            ],
+            "transactions": [],
+        },
+    ]
+
+    received_calls = []
+
+    def fake_fetch(conn_id, module_name, creds, sync_scope, *, interactive=True, extra_params=None, resume=False):
+        received_calls.append({"extra_params": extra_params, "sync_scope": sync_scope, "interactive": interactive})
+        if len(received_calls) == 1:
+            return {
+                "status": "2fa_otp",
+                "message": "Veuillez saisir le code SMS reçu.",
+                "challenge_fields": [{"id": "otp_sms", "label": "Code SMS", "masked": False}],
+                "medium_type": "sms",
+                "medium_label": "06 •• •• •• 42",
+            }
+        return {"status": "ok", "accounts": sample_accounts}
+
+    monkeypatch.setattr(woob_service, "_fetch_from_real_woob", fake_fetch)
+
+    # 1. Create connection (wealth_only) -> triggers 2FA OTP
+    create_resp = api_client.post(
+        "/api/woob/connections",
+        json={
+            "module_name": "fortuneo",
+            "display_name": "Fortuneo",
+            "sync_scope": "wealth_only",
+            "credentials": {"login": "99887766", "password": "secret"},
+        },
+    )
+    assert create_resp.status_code == 201
+    c_data = create_resp.json()
+    assert c_data["status"] == "2fa_otp"
+    assert c_data["connection"]["status"] == "2fa_required"
+    assert c_data["challenge_fields"][0]["id"] == "otp_sms"
+    conn_id = c_data["connection"]["id"]
+
+    # 2. Submit OTP -> completes wealth_only sync (PEA synced, checking skipped)
+    otp_resp = api_client.post(
+        f"/api/woob/connections/{conn_id}/sync",
+        json={"answers": {"otp_sms": "654321"}},
+    )
+    assert otp_resp.status_code == 200
+    otp_data = otp_resp.json()
+    assert otp_data["status"] == "ok"
+    assert otp_data["wealth_assets_synced"] == 1
+    assert otp_data["positions_synced"] == 2
+    assert otp_data["accounts_synced"] == 0
+    assert received_calls[1]["extra_params"] == {"otp_sms": "654321"}
+
+    pea_asset = db_session.query(WealthAsset).filter_by(source="woob").one()
+    assert pea_asset.asset_type == "PEA"
+    assert pea_asset.cash_balance == 350.00
+    assert db_session.query(WealthPosition).filter_by(asset_id=pea_asset.id).count() == 2
+    assert db_session.query(Account).count() == 0
+
+    bank_status = api_client.get("/api/bank/status").json()
+    assert bank_status["connected"] is True
+    assert bank_status["woob_connections_count"] == 1
+    assert bank_status["consent_expired"] is False
+
+    # 3. Switch scope to "all" and re-sync -> imports checking account + booked tx (deduplicated on repeat)
+    patch_resp = api_client.patch(f"/api/woob/connections/{conn_id}", json={"sync_scope": "all"})
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["sync_scope"] == "all"
+
+    all_sync_1 = api_client.post(f"/api/woob/connections/{conn_id}/sync", json={}).json()
+    assert all_sync_1["accounts_synced"] == 1
+    assert all_sync_1["transactions_added"] == 1
+    tx = db_session.query(Transaction).one()
+    assert tx.category.name == "Alimentation & Courses"
+
+    all_sync_2 = api_client.post(f"/api/woob/connections/{conn_id}/sync", json={}).json()
+    assert all_sync_2["transactions_added"] == 0
+
+    # 4. Delete connection -> cascades cleanly to WealthAsset, WealthPosition, Account, Transaction
+    del_resp = api_client.delete(f"/api/woob/connections/{conn_id}")
+    assert del_resp.status_code == 204
+    assert db_session.query(WoobConnection).count() == 0
+    assert db_session.query(WealthAsset).count() == 0
+    assert db_session.query(WealthPosition).count() == 0
+    assert db_session.query(Account).count() == 0
+    assert db_session.query(Transaction).count() == 0
+
+
 
 

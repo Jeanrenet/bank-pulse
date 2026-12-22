@@ -13,6 +13,7 @@ import CashflowBarChart from './components/CashflowBarChart';
 import TransactionsTable from './components/TransactionsTable';
 import ConnectPrompt from './components/ConnectPrompt';
 import BankSelectorModal from './components/BankSelectorModal';
+import WoobConnectModal from './components/WoobConnectModal';
 import Toast from './components/Toast';
 
 const AUTO_CONNECT_SESSION_KEY = 'bankpulse_autoconnect_tried';
@@ -35,6 +36,7 @@ export default function App() {
   const [connecting, setConnecting] = useState(false);
   const [refreshingQuotes, setRefreshingQuotes] = useState(false);
   const [bankModalOpen, setBankModalOpen] = useState(false);
+  const [woobModalOpen, setWoobModalOpen] = useState(false);
   const [activePortfolioAssetId, setActivePortfolioAssetId] = useState(null);
   const [categorizeModalOpen, setCategorizeModalOpen] = useState(false);
   const [updatingTxId, setUpdatingTxId] = useState(null);
@@ -386,6 +388,7 @@ export default function App() {
           <ConnectPrompt
             status={bankStatus}
             onConnect={handleConnect}
+            onOpenWoob={() => setWoobModalOpen(true)}
             connecting={connecting}
           />
         )}
@@ -433,7 +436,7 @@ export default function App() {
           connecting={connecting}
         />
 
-        {/* 5. Placements & PEA (Valorisation boursière automatique) */}
+        {/* 5. Placements & PEA (Woob ou Valorisation boursière automatique) */}
         {!selectedAccountUid && (
           <WealthAssetsSection
             assets={wealthAssets}
@@ -441,13 +444,21 @@ export default function App() {
             onUpdateAsset={handleUpdateAsset}
             onDeleteAsset={handleDeleteAsset}
             onOpenPortfolio={(assetId) => setActivePortfolioAssetId(assetId)}
+            onOpenWoob={() => setWoobModalOpen(true)}
             onRefreshQuotes={handleRefreshQuotes}
             refreshingQuotes={refreshingQuotes}
           />
         )}
 
-        {/* Discreet link to adjust categorization rules without cluttering the dashboard */}
-        <div className="flex justify-end pt-1">
+        {/* Discreet links to Woob manager & category adjustments */}
+        <div className="flex flex-wrap justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setWoobModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-medium text-indigo-700 shadow-xs transition hover:border-indigo-300 hover:bg-indigo-50/50"
+          >
+            Gérer Woob (Banques &amp; PEA)
+          </button>
           <button
             type="button"
             onClick={() => setCategorizeModalOpen(true)}
@@ -460,7 +471,7 @@ export default function App() {
       </main>
 
       <footer className="mx-auto max-w-7xl px-4 pb-8 pt-2 text-center text-xs text-slate-400 sm:px-6 lg:px-8">
-        BankPulse · Auto-hébergé en lecture seule · Intégration Enable Banking (DSP2) · Données stockées localement dans SQLite
+        BankPulse · Auto-hébergé · Enable Banking (DSP2) &amp; Woob · Données stockées localement dans SQLite
       </footer>
 
       <BankSelectorModal
@@ -468,6 +479,15 @@ export default function App() {
         onClose={() => setBankModalOpen(false)}
         onSelectBank={(name, country) => handleConnect(name, country)}
         connecting={connecting}
+      />
+
+      <WoobConnectModal
+        open={woobModalOpen}
+        onClose={() => setWoobModalOpen(false)}
+        onSynced={async () => {
+          await Promise.all([fetchStaticData(), fetchSummary()]);
+        }}
+        onNotify={showToast}
       />
 
       <PeaPortfolioModal

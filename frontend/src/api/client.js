@@ -172,6 +172,46 @@ export const api = {
       method: 'POST',
     });
   },
+
+  // --- Woob ---
+  getWoobStatus() {
+    return request('/api/woob/status');
+  },
+
+  getWoobModules(search = '') {
+    const params = new URLSearchParams();
+    if (search && search.trim()) params.set('search', search.trim());
+    const qs = params.toString();
+    return request(`/api/woob/modules${qs ? `?${qs}` : ''}`);
+  },
+
+  updateWoobModules() {
+    return request('/api/woob/update-modules', { method: 'POST' });
+  },
+
+  getWoobModuleFields(moduleName) {
+    return request(`/api/woob/modules/${encodeURIComponent(moduleName)}/fields`);
+  },
+
+  createWoobConnection(payload) {
+    return request('/api/woob/connections', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  syncWoobConnection(connId, payload = {}) {
+    return request(`/api/woob/connections/${connId}/sync`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteWoobConnection(connId) {
+    return request(`/api/woob/connections/${connId}`, {
+      method: 'DELETE',
+    });
+  },
 };
 
 export { ApiError };

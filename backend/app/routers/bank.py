@@ -14,10 +14,11 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.models import Account, BankSession, OAuthState, SyncLog, utcnow
+from app.models import Account, BankSession, OAuthState, SyncLog, WoobConnection, utcnow
 from app.schemas import BankStatusOut, ConnectResponse, PendingBankOut, SyncResponse
 from app.services.enable_banking import EnableBankingClient, EnableBankingError
 from app.services.sync_service import save_session_and_accounts, sync_all_accounts
+from app.services.woob_service import sync_woob_connection
 
 logger = logging.getLogger(__name__)
 
@@ -46,14 +47,15 @@ def _compute_pending_banks(active_sessions: list[BankSession]) -> list[PendingBa
 
 @router.get("/api/bank/status", response_model=BankStatusOut)
 def get_bank_status(db: Session = Depends(get_db)) -> BankStatusOut:
-    """Return DSP2 connection health across all active sessions, earliest expiry, and last sync info."""
+    """Return DSP2 + Woob connection health, earliest DSP2 consent expiry, and last sync info."""
     client = EnableBankingClient()
     configured = client.is_configured()
 
     all_sessions = db.query(BankSession).order_by(BankSession.created_at.desc()).all()
+    woob_conns = db.query(WoobConnection).all()
     last_sync = db.query(SyncLog).order_by(SyncLog.started_at.desc()).first()
 
-    if not all_sessions:
+    if not all_sessions and not woob_conns:
         return BankStatusOut(
             connected=False,
             configured=configured,
@@ -62,47 +64,54 @@ def get_bank_status(db: Session = Depends(get_db)) -> BankStatusOut:
             last_sync_error=last_sync.error_message if last_sync else None,
             accounts_count=0,
             sessions_count=0,
+            woob_connections_count=0,
             pending_banks=_compute_pending_banks([]),
         )
 
     now = datetime.now(timezone.utc)
-    active_sessions = [
-        s for s in all_sessions if (_as_utc(s.valid_until) or now) > now
-    ]
+    dsp2_sessions = [s for s in all_sessions if not s.session_id.startswith("woob:")]
+    active_dsp2 = [s for s in dsp2_sessions if (_as_utc(s.valid_until) or now) > now]
+    active_all = [s for s in all_sessions if (_as_utc(s.valid_until) or now) > now]
 
-    if active_sessions:
-        # Pick the earliest-expiring active session so renewal alerts trigger on time
-        ref_session = min(active_sessions, key=lambda s: _as_utc(s.valid_until) or now)
-        active_ids = [s.session_id for s in active_sessions]
-        accounts_count = db.query(Account).filter(Account.session_id.in_(active_ids)).count()
-        bank_names = list(dict.fromkeys(s.bank_name for s in active_sessions))
-        bank_label = ", ".join(bank_names)
-    else:
-        ref_session = all_sessions[0]
-        accounts_count = db.query(Account).count()
-        bank_label = ref_session.bank_name
+    accounts_count = db.query(Account).count()
+    bank_names = list(dict.fromkeys([s.bank_name for s in active_all] + [c.display_name for c in woob_conns]))
+    bank_label = ", ".join(bank_names) if bank_names else None
 
-    valid_until = _as_utc(ref_session.valid_until)
-    delta = valid_until - now if valid_until else timedelta(0)
-    days_remaining = int(delta.total_seconds() // 86400)
-    consent_expired = len(active_sessions) == 0
-    consent_expiring_soon = (not consent_expired) and (days_remaining < 10)
+    valid_until = None
+    days_remaining = None
+    consent_expired = False
+    consent_expiring_soon = False
+    ref_session_id = None
+
+    if dsp2_sessions:
+        ref_session = (
+            min(active_dsp2, key=lambda s: _as_utc(s.valid_until) or now)
+            if active_dsp2
+            else dsp2_sessions[0]
+        )
+        ref_session_id = ref_session.session_id
+        valid_until = _as_utc(ref_session.valid_until)
+        delta = valid_until - now if valid_until else timedelta(0)
+        days_remaining = max(int(delta.total_seconds() // 86400), 0)
+        consent_expired = len(active_dsp2) == 0 and len(woob_conns) == 0
+        consent_expiring_soon = (len(active_dsp2) > 0) and (days_remaining < 10)
 
     return BankStatusOut(
         connected=True,
         configured=configured,
         bank_name=bank_label,
-        session_id=ref_session.session_id,
+        session_id=ref_session_id,
         valid_until=valid_until,
-        days_remaining=max(days_remaining, 0),
+        days_remaining=days_remaining,
         consent_expiring_soon=consent_expiring_soon,
         consent_expired=consent_expired,
         last_sync_at=_as_utc(last_sync.finished_at or last_sync.started_at) if last_sync else None,
         last_sync_status=last_sync.status if last_sync else None,
         last_sync_error=last_sync.error_message if last_sync else None,
         accounts_count=accounts_count,
-        sessions_count=len(active_sessions) if active_sessions else len(all_sessions),
-        pending_banks=_compute_pending_banks(active_sessions),
+        sessions_count=len(active_dsp2),
+        woob_connections_count=len(woob_conns),
+        pending_banks=_compute_pending_banks(active_all),
     )
 
 
@@ -253,15 +262,46 @@ async def bank_callback(
 
 @router.post("/api/bank/sync", response_model=SyncResponse)
 async def trigger_sync(db: Session = Depends(get_db)) -> SyncResponse:
-    """Manually trigger a read-only synchronization of balances and booked transactions."""
-    sync_log = await sync_all_accounts(db, trigger="manual")
+    """Manually trigger synchronization for all Enable Banking (DSP2) and Woob connections."""
+    dsp2_sessions = [
+        s for s in db.query(BankSession).all() if not s.session_id.startswith("woob:")
+    ]
+    woob_conns = db.query(WoobConnection).all()
+
+    total_accounts = 0
+    total_tx = 0
+    woob_2fa_needed: list[str] = []
+    synced_at = utcnow()
+
+    if dsp2_sessions:
+        sync_log = await sync_all_accounts(db, trigger="manual")
+        total_accounts += sync_log.accounts_synced
+        total_tx += sync_log.transactions_added
+        synced_at = _as_utc(sync_log.finished_at or sync_log.started_at) or synced_at
+
+    for conn in woob_conns:
+        res = await sync_woob_connection(db, conn, interactive=False)
+        if res["status"] == "ok":
+            total_accounts += res.get("accounts_synced", 0) + res.get("wealth_assets_synced", 0)
+            total_tx += res.get("transactions_added", 0)
+        elif res["status"] in ("2fa_otp", "2fa_app") or conn.status == "2fa_required":
+            woob_2fa_needed.append(conn.display_name)
+
+    if not dsp2_sessions and not woob_conns:
+        raise EnableBankingError(
+            "Aucune banque connectée (ni Enable Banking ni Woob).",
+            status_code=400,
+            code="NO_SESSION",
+        )
+
+    msg = f"Synchronisation terminée : {total_accounts} compte(s)/placement(s) mis à jour, {total_tx} nouvelle(s) opération(s)."
+    if woob_2fa_needed:
+        msg += f" Validation 2FA requise dans Woob pour : {', '.join(woob_2fa_needed)}."
+
     return SyncResponse(
-        status=sync_log.status,
-        accounts_synced=sync_log.accounts_synced,
-        transactions_added=sync_log.transactions_added,
-        synced_at=_as_utc(sync_log.finished_at or sync_log.started_at) or utcnow(),
-        message=(
-            f"Synchronisation terminée : {sync_log.accounts_synced} compte(s) mis à jour, "
-            f"{sync_log.transactions_added} nouvelle(s) opération(s)."
-        ),
+        status="success",
+        accounts_synced=total_accounts,
+        transactions_added=total_tx,
+        synced_at=synced_at,
+        message=msg,
     )

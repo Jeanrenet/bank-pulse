@@ -2,6 +2,8 @@
 .env
 *.pem
 *.key
+.woob_secret.key
+.woob_data/
 
 # Databases
 *.db
